@@ -17,6 +17,9 @@ from homeassistant.helpers import config_validation as cv
 from .api import UfanetApi, UfanetApiError
 from .const import DOMAIN, SERVICE_LIST_PHYSICAL_KEYS, SERVICE_RENAME_PHYSICAL_KEY
 from .key_inventory import PhysicalKeyInventoryItem
+from homeassistant.helpers.service import async_register_admin_service
+
+from .service_permissions import register_device_service
 from .services import _resolve_device_runtime
 
 KEY_REF_LENGTH = 24
@@ -24,6 +27,7 @@ MAX_KEY_NAME_LENGTH = 128
 # The live provider can acknowledge a rename before /api/v4/key/list/ reflects it.
 # Retry only the read-back; the state-changing POST is never repeated automatically.
 RENAME_VERIFY_DELAYS = (0.0, 0.5, 1.0, 2.0, 4.0)
+_RENAME_UNAVAILABLE_DETAIL = "данный функционал недоступен, необходимо обновить приложение"
 
 LIST_PHYSICAL_KEYS_SCHEMA = vol.Schema({vol.Required(ATTR_DEVICE_ID): cv.string})
 RENAME_PHYSICAL_KEY_SCHEMA = vol.Schema(
@@ -129,17 +133,27 @@ async def async_rename_physical_key(
     new_name: str,
 ) -> None:
     """Rename one key using the endpoint observed in the official Android client."""
-    await api._async_ufanet_json(  # noqa: SLF001 - package-internal transport wrapper
+    response = await api._async_ufanet_json(  # noqa: SLF001 - package-internal transport wrapper
         "POST",
         "/api/v4/key/edit/",
         json_body={"key_id": int(key_id), "name": new_name},
+        retry_auth=False,
     )
+    detail = response.get("detail") if isinstance(response, dict) else None
+    # The provider may reject the operation inside HTTP 200 with status="ok".
+    if isinstance(detail, str) and (
+        detail.strip().rstrip(".").casefold().replace("не доступен", "недоступен")
+        == _RENAME_UNAVAILABLE_DETAIL
+    ):
+        raise ServiceValidationError(
+            "Уфанет отклонил переименование: функция недоступна, сервер требует обновить приложение."
+        )
 
 
 async def _async_verify_renamed_key(
     *,
     api: UfanetApi,
-    coordinator: Any,
+    coordinator: Any | None,
     entry_id: str,
     skud_id: int,
     requested_ref: str,
@@ -157,13 +171,15 @@ async def _async_verify_renamed_key(
             await asyncio.sleep(delay)
 
         try:
-            await coordinator.async_request_refresh()
+            if coordinator is None:
+                refreshed_inventory = await api.async_get_physical_keys()
+            else:
+                await coordinator.async_request_refresh()
+                if not bool(getattr(coordinator, "last_update_success", False)):
+                    continue
+                refreshed_inventory = getattr(api, "physical_key_inventory", None)
         except Exception:  # noqa: BLE001 - post may already have changed remote state
             continue
-        if not bool(getattr(coordinator, "last_update_success", False)):
-            continue
-
-        refreshed_inventory = getattr(api, "physical_key_inventory", None)
         if not isinstance(refreshed_inventory, (tuple, list)):
             continue
         try:
@@ -191,8 +207,9 @@ async def _async_fresh_key_inventory(
     UfanetApi,
     Any,
     tuple[PhysicalKeyInventoryItem, ...],
+    bool,
 ]:
-    """Resolve a key-capable intercom and refresh its account-level key inventory."""
+    """Resolve the intercom and refresh its account-level key inventory."""
     runtime, skud = _resolve_device_runtime(hass, device_id)
     entry = runtime.get("entry")
     if entry is None:
@@ -219,24 +236,27 @@ async def _async_fresh_key_inventory(
     if callable(supports_skud):
         if not bool(getattr(coordinator, "capability_known", False)):
             raise HomeAssistantError("Physical-key capability is unavailable")
-        if not supports_skud(skud_id):
-            raise ServiceValidationError(
-                "Selected intercom does not advertise physical-key recording support"
-            )
+        recording_supported = bool(supports_skud(skud_id))
     else:
         # Compatibility path for simple test doubles / older runtime objects.
         supported = getattr(coordinator, "data", None)
-        if not isinstance(supported, dict) or skud_id not in supported:
-            raise ServiceValidationError(
-                "Selected intercom does not advertise physical-key recording support"
-            )
+        recording_supported = isinstance(supported, dict) and skud_id in supported
 
     api: UfanetApi = runtime["api"]
-    inventory = getattr(api, "physical_key_inventory", None)
+    if recording_supported:
+        inventory = getattr(api, "physical_key_inventory", None)
+    else:
+        # A shared intercom can have assigned keys while reporting recording=False.
+        # The passage coordinator skips inventory in that case, so fetch it directly.
+        try:
+            inventory = await api.async_get_physical_keys()
+        except UfanetApiError as err:
+            raise HomeAssistantError("Unable to refresh the physical-key inventory") from err
+
     if not isinstance(inventory, (tuple, list)):
         raise HomeAssistantError("Physical-key inventory is unavailable")
 
-    return runtime, entry, skud_id, api, coordinator, tuple(inventory)
+    return runtime, entry, skud_id, api, coordinator, tuple(inventory), recording_supported
 
 
 def async_setup_key_services(hass: HomeAssistant) -> None:
@@ -244,7 +264,7 @@ def async_setup_key_services(hass: HomeAssistant) -> None:
 
     async def async_list_physical_keys(call: ServiceCall) -> ServiceResponse:
         """Return a fresh key inventory for one intercom without provider IDs."""
-        _runtime, entry, skud_id, _api, _coordinator, inventory = (
+        _runtime, entry, skud_id, _api, _coordinator, inventory, recording_supported = (
             await _async_fresh_key_inventory(hass, call.data[ATTR_DEVICE_ID])
         )
         try:
@@ -255,13 +275,14 @@ def async_setup_key_services(hass: HomeAssistant) -> None:
             "device_id": call.data[ATTR_DEVICE_ID],
             "count": len(keys),
             "keys": keys,
+            "recording_supported": recording_supported,
         }
 
     async def async_rename_key(call: ServiceCall) -> ServiceResponse:
         """Rename one freshly resolved physical key and verify the refreshed name."""
         requested_ref = str(call.data["key_ref"])
         new_name = _normalize_new_name(call.data["new_name"])
-        _runtime, entry, skud_id, api, coordinator, inventory = (
+        _runtime, entry, skud_id, api, coordinator, inventory, recording_supported = (
             await _async_fresh_key_inventory(hass, call.data[ATTR_DEVICE_ID])
         )
         try:
@@ -296,7 +317,7 @@ def async_setup_key_services(hass: HomeAssistant) -> None:
 
         verified = await _async_verify_renamed_key(
             api=api,
-            coordinator=coordinator,
+            coordinator=coordinator if recording_supported else None,
             entry_id=entry.entry_id,
             skud_id=skud_id,
             requested_ref=requested_ref,
@@ -317,15 +338,13 @@ def async_setup_key_services(hass: HomeAssistant) -> None:
         }
 
     if not hass.services.has_service(DOMAIN, SERVICE_LIST_PHYSICAL_KEYS):
-        hass.services.async_register(
-            DOMAIN,
-            SERVICE_LIST_PHYSICAL_KEYS,
-            async_list_physical_keys,
-            schema=LIST_PHYSICAL_KEYS_SCHEMA,
-            supports_response=SupportsResponse.ONLY,
+        register_device_service(
+            hass, SERVICE_LIST_PHYSICAL_KEYS, async_list_physical_keys,
+            LIST_PHYSICAL_KEYS_SCHEMA, entity_domains=("sensor", "event"),
         )
     if not hass.services.has_service(DOMAIN, SERVICE_RENAME_PHYSICAL_KEY):
-        hass.services.async_register(
+        async_register_admin_service(
+            hass,
             DOMAIN,
             SERVICE_RENAME_PHYSICAL_KEY,
             async_rename_key,

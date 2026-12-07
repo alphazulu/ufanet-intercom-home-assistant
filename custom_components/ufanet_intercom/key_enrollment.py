@@ -17,4 +17,5 @@ async def async_start_physical_key_enrollment(api: UfanetApi, skud_id: int) -> N
     await api._async_ufanet_json(  # noqa: SLF001 - package-internal transport wrapper
         "POST",
         f"/api/v4/key/skud/{int(skud_id)}/auto_collect/enable/",
+        retry_auth=False,
     )

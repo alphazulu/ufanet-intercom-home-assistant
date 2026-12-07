@@ -1,11 +1,17 @@
-const CARD_VERSION = "0.32.1";
+const CARD_VERSION = "0.33.0";
 const MOTION_EVENT_LEAD_SECONDS = 18;
+const ACCOUNT_CARD_TYPES = { billing: "ufanet-billing-card", notifications: "ufanet-notifications-card" };
+const CARD_TABS = ["live", "archive", "guests", "sessions", "billing", "notifications", "diagnostics"];
 
 class UfanetArchiveCard extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
     this._hass = null;
+    this._cameraLinkSearch = null;
+    this._pendingCameraEpoch = null;
+    this._cameraLinkListener = () => this._applyCameraLink();
+    this._configurationRevision = 0;
     this._config = null;
     this._userConfig = null;
     this._integrationSettings = null;
@@ -43,6 +49,7 @@ class UfanetArchiveCard extends HTMLElement {
     this._lastCallStateSeen = null;
     this._liveCallFlashTimer = null;
     this._liveCard = null;
+    this._accountCards = {};
     this._archiveDownload = null;
     this._archiveExports = [];
     this._archiveExportsLoaded = false;
@@ -90,6 +97,8 @@ class UfanetArchiveCard extends HTMLElement {
                 { value: "archive", label: "Архив" },
                 { value: "guests", label: "Гости" },
                 { value: "sessions", label: "Устройства" },
+                { value: "billing", label: "Счета" },
+                { value: "notifications", label: "Уведомления" },
                 { value: "diagnostics", label: "Диагностика" },
               ],
             },
@@ -159,6 +168,34 @@ class UfanetArchiveCard extends HTMLElement {
       throw new Error("Specify a Ufanet camera entity or device_id");
     }
 
+    ++this._configurationRevision;
+    this._cameraLinkSearch = null;
+    this._pendingCameraEpoch = null;
+    this._openDoorEntityId = null;
+    this._lastCallEntityId = null;
+    this._lastCallImageEntityId = null;
+    this._deviceRegistryEntities = null;
+    this._lastCallStateSeen = null;
+    this._currentEpoch = null;
+    this._archiveDownload = null;
+    this._archiveExports = [];
+    this._archiveExportsLoaded = false;
+    this._advancedFcmSnapshot = null;
+    this._guestAccess = null;
+    this._guestInviteUrl = null;
+    this._fcmSessions = null;
+    this._runtimeStatus = null;
+    this._accountCards = {};
+    this._callEvents = [];
+    this._motionEvents = [];
+    this._callEventsDate = null;
+    this._motionEventsDate = null;
+    this._callEventsCache.clear();
+    this._motionEventsCache.clear();
+    this._ranges = [];
+    this._days = [];
+    this._daysByDate.clear();
+
     this._userConfig = { ...config };
     this._integrationSettings = null;
 
@@ -172,7 +209,7 @@ class UfanetArchiveCard extends HTMLElement {
       ...config,
     };
 
-    this._activeTab = ["live", "archive", "guests", "sessions", "diagnostics"].includes(this._config.default_tab)
+    this._activeTab = CARD_TABS.includes(this._config.default_tab)
       ? this._config.default_tab
       : "archive";
     this._liveEntityId = this._config.live_entity || null;
@@ -196,6 +233,7 @@ class UfanetArchiveCard extends HTMLElement {
     if (this._liveCard) {
       this._liveCard.hass = hass;
     }
+    for (const card of Object.values(this._accountCards)) card.hass = hass;
 
     if (this._initialized && this._lastCallEntityId) {
       const nextState = hass?.states?.[this._lastCallEntityId]?.state || null;
@@ -219,15 +257,24 @@ class UfanetArchiveCard extends HTMLElement {
   }
 
   connectedCallback() {
-    if (this._config) {
+    window.addEventListener?.("location-changed", this._cameraLinkListener);
+    window.addEventListener?.("popstate", this._cameraLinkListener);
+    if (this._config && !this.shadowRoot.getElementById("panel-live")) {
       this._renderSkeleton();
+    }
+    if (this._config && !this.shadowRoot.getElementById("panel-keys")) {
+      this._installPhysicalKeyPanel?.();
     }
     if (this._hass && this._config && !this._initialized) {
       void this._initialize();
+    } else {
+      this._applyCameraLink();
     }
   }
 
   disconnectedCallback() {
+    window.removeEventListener?.("location-changed", this._cameraLinkListener);
+    window.removeEventListener?.("popstate", this._cameraLinkListener);
     if (this._liveCallFlashTimer) {
       clearTimeout(this._liveCallFlashTimer);
       this._liveCallFlashTimer = null;
@@ -243,17 +290,16 @@ class UfanetArchiveCard extends HTMLElement {
       return;
     }
 
+    const revision = this._configurationRevision;
     this._initializing = true;
-    this._setStatus("Загрузка диапазонов архива…", "info");
 
     try {
-      await this._ensureHlsPlayer();
-
       if (!this._deviceId) {
         const entry = await this._hass.callWS({
           type: "config/entity_registry/get",
           entity_id: this._config.entity,
         });
+        if (revision !== this._configurationRevision) return;
         this._deviceId = entry?.device_id;
       }
 
@@ -262,20 +308,80 @@ class UfanetArchiveCard extends HTMLElement {
       }
 
       await this._loadIntegrationSettings();
+      if (revision !== this._configurationRevision) return;
       await this._resolveLiveEntity();
-
-      await this._refreshRanges();
-      if (!this._ranges.length) {
-        throw new Error("Архивных записей не найдено");
-      }
+      if (revision !== this._configurationRevision) return;
 
       this._initialized = true;
-      await this._goLatest(false);
-      this._setActiveTab(this._activeTab, false);
+      if (!this._applyCameraLink()) this._setActiveTab(this._activeTab, false);
     } catch (err) {
-      this._setStatus(this._errorText(err), "error");
+      if (revision === this._configurationRevision) {
+        this._setStatus(this._errorText(err), "error");
+      }
     } finally {
       this._initializing = false;
+      if (revision !== this._configurationRevision && this.isConnected) {
+        void this._initialize();
+      }
+    }
+  }
+
+  _applyCameraLink() {
+    if (!this._initialized || !this._deviceId) return false;
+    const search = window.location?.search || "";
+    if (search === this._cameraLinkSearch) return false;
+    this._cameraLinkSearch = search;
+    this._pendingCameraEpoch = null;
+    if (!search) return false;
+    const query = new URLSearchParams(search);
+    if (query.get("ufanet_device") !== this._deviceId) return false;
+    const view = query.get("ufanet_view");
+    if (view === "archive") {
+      const epoch = Number(query.get("ufanet_at"));
+      if (!Number.isSafeInteger(epoch) || epoch <= 0 || epoch > 253402300799) return false;
+      this._pendingCameraEpoch = epoch;
+    } else if (view !== "live") {
+      return false;
+    }
+    this._setActiveTab(view, false);
+    return true;
+  }
+
+  async _initializeArchive() {
+    const target = this._pendingCameraEpoch;
+    if (!this._deviceId || this._archiveInitialization || this._loading ||
+        (target == null && this._currentEpoch != null)) return;
+    const revision = this._configurationRevision;
+    this._pendingCameraEpoch = null;
+    this._archiveInitialization = true;
+    try {
+      await this._refreshRanges();
+      if (revision !== this._configurationRevision || this._activeTab !== "archive") return;
+      if (this._pendingCameraEpoch != null) return;
+      if (target != null) {
+        const range = this._ranges.find((item) => item.from <= target && target < item.from + item.duration);
+        if (!range) {
+          this._setStatus("Запись этого события недоступна", "warning");
+          return;
+        }
+        await this._loadEpoch(Math.max(range.from, target - MOTION_EVENT_LEAD_SECONDS));
+        return;
+      }
+      if (!this._ranges.length) {
+        this._setStatus("Архивных записей не найдено", "info");
+        return;
+      }
+      await this._goLatest(false);
+    } catch (err) {
+      if (revision === this._configurationRevision && this._activeTab === "archive") {
+        this._setStatus(this._errorText(err), "error");
+      }
+    } finally {
+      this._archiveInitialization = false;
+      if (this._initialized && this._activeTab === "archive" &&
+          (revision !== this._configurationRevision || this._pendingCameraEpoch != null)) {
+        void this._initializeArchive();
+      }
     }
   }
 
@@ -381,18 +487,15 @@ class UfanetArchiveCard extends HTMLElement {
   }
 
   async _resolveLiveEntity() {
-    if (
-      this._liveEntityId &&
-      this._openDoorEntityId &&
-      this._lastCallEntityId
-    ) {
-      return this._liveEntityId;
-    }
+    const revision = this._configurationRevision;
+    const deviceId = this._deviceId;
+    if (!deviceId) return this._liveEntityId;
 
     try {
       const entities = this._deviceRegistryEntities || await this._hass.callWS({
         type: "config/entity_registry/list",
       });
+      if (revision !== this._configurationRevision || deviceId !== this._deviceId) return null;
       this._deviceRegistryEntities = entities;
 
       const sameDevice = Array.isArray(entities)
@@ -431,11 +534,14 @@ class UfanetArchiveCard extends HTMLElement {
       const anyDoor = doorEntities.find(
         (item) => String(item?.unique_id || "").includes("_open_door_")
       );
-      this._openDoorEntityId =
-        this._config.open_door_entity ||
-        primaryDoor?.entity_id ||
-        anyDoor?.entity_id ||
-        this._openDoorEntityId;
+      const configuredDoor = this._config.open_door_entity;
+      const selectedDoor = configuredDoor
+        ? doorEntities.find((item) =>
+            item.entity_id === configuredDoor && String(item.unique_id || "").includes("_open_door_"))
+        : primaryDoor || anyDoor;
+      const liveEntityId = this._config.live_entity || this._liveEntityId || this._config.entity;
+      const liveMatchesDevice = cameras.some((item) => item.entity_id === liveEntityId);
+      this._openDoorEntityId = liveMatchesDevice ? selectedDoor?.entity_id || null : null;
 
       const sensors = sameDevice.filter((item) =>
         String(item?.entity_id || "").startsWith("sensor.")
@@ -457,7 +563,8 @@ class UfanetArchiveCard extends HTMLElement {
         this._lastCallImageEntityId = lastCallImage.entity_id;
       }
     } catch {
-      // Fall back below.
+      if (revision !== this._configurationRevision) return null;
+      this._openDoorEntityId = null;
     }
 
     this._liveEntityId =
@@ -607,9 +714,12 @@ class UfanetArchiveCard extends HTMLElement {
       return;
     }
 
-    const confirmed = window.confirm(
-      "Открыть дверь домофона сейчас?"
-    );
+    const entityId = this._openDoorEntityId;
+    const deviceId = this._deviceId;
+    const liveEntityId = this._liveEntityId;
+    const revision = this._configurationRevision;
+    if (!deviceId || !liveEntityId) return;
+    const confirmed = window.confirm("Открыть дверь домофона сейчас?");
     if (!confirmed) return;
 
     const button = this.shadowRoot.getElementById("live-open-door");
@@ -617,17 +727,35 @@ class UfanetArchiveCard extends HTMLElement {
     this._setStatus("Открываю дверь…", "info");
 
     try {
+      const entries = await this._hass.callWS({
+        type: "config/entity_registry/get_entries",
+        entity_ids: [entityId, liveEntityId],
+      });
+      const door = entries?.[entityId];
+      const camera = entries?.[liveEntityId];
+      if (
+        revision !== this._configurationRevision ||
+        this._deviceId !== deviceId ||
+        camera?.device_id !== deviceId ||
+        door?.device_id !== deviceId || door.platform !== "ufanet_intercom" ||
+        !String(door.unique_id || "").includes("_open_door_")
+      ) {
+        this._setStatus("Кнопка больше не относится к выбранному домофону", "error");
+        return;
+      }
       await this._hass.callWS({
         type: "call_service",
         domain: "button",
         service: "press",
-        service_data: { entity_id: this._openDoorEntityId },
+        service_data: { entity_id: entityId },
       });
-      this._setStatus("Ufanet подтвердил команду открытия двери", "ok");
+      if (revision === this._configurationRevision) {
+        this._setStatus("Ufanet подтвердил команду открытия двери", "ok");
+      }
     } catch (err) {
-      this._setStatus(this._errorText(err), "error");
+      if (revision === this._configurationRevision) this._setStatus(this._errorText(err), "error");
     } finally {
-      this._renderLiveMeta();
+      if (revision === this._configurationRevision) this._renderLiveMeta();
     }
   }
 
@@ -713,12 +841,10 @@ class UfanetArchiveCard extends HTMLElement {
   }
 
   _setActiveTab(tab, updateStatus = true) {
-    const normalized = ["live", "archive", "guests", "sessions", "diagnostics"].includes(tab)
-      ? tab
-      : "archive";
+    const normalized = CARD_TABS.includes(tab) ? tab : "archive";
     this._activeTab = normalized;
 
-    for (const name of ["live", "archive", "guests", "sessions", "diagnostics"]) {
+    for (const name of CARD_TABS) {
       const panel = this.shadowRoot.getElementById(`panel-${name}`);
       const button = this.shadowRoot.getElementById(`tab-${name}`);
       if (panel) {
@@ -734,7 +860,8 @@ class UfanetArchiveCard extends HTMLElement {
     if (normalized === "live") {
       void this._ensureLiveCard();
       this._renderLiveMeta();
-    } else if (normalized === "archive") {
+    } else if (normalized === "archive" && this._initialized) {
+      void this._initializeArchive();
       if (!this._archiveExportsLoaded) {
         void this._refreshArchiveExports(false);
       }
@@ -742,6 +869,8 @@ class UfanetArchiveCard extends HTMLElement {
       void this._refreshGuestAccess(false);
     } else if (normalized === "sessions") {
       void this._refreshFcmSessions(false);
+    } else if (Object.hasOwn(ACCOUNT_CARD_TYPES, normalized)) {
+      void this._ensureAccountCard(normalized);
     } else if (normalized === "diagnostics") {
       void this._refreshRuntimeStatus(false);
     }
@@ -752,17 +881,37 @@ class UfanetArchiveCard extends HTMLElement {
         archive: "Архив",
         guests: "Гости",
         sessions: "Устройства",
+        billing: "Счета",
+        notifications: "Уведомления",
         diagnostics: "Диагностика",
       };
       this._setStatus(`Раздел: ${names[normalized]}`, "info");
     }
   }
 
+  async _ensureAccountCard(tab) {
+    const host = this.shadowRoot.getElementById(`${tab}-host`);
+    const revision = this._configurationRevision;
+    if (!host || !this._deviceId || !this._hass) return;
+    const tag = ACCOUNT_CARD_TYPES[tab];
+    await customElements.whenDefined(tag);
+    if (revision !== this._configurationRevision || this._activeTab !== tab) return;
+    if (!this._accountCards[tab]) {
+      const card = document.createElement(tag);
+      card.setConfig({ device_id: this._deviceId, embedded: true });
+      host.replaceChildren(card);
+      this._accountCards[tab] = card;
+    }
+    this._accountCards[tab].hass = this._hass;
+  }
+
   async _ensureLiveCard() {
     const host = this.shadowRoot.getElementById("live-host");
+    const revision = this._configurationRevision;
     if (!host || !this._hass) return;
 
     await this._resolveLiveEntity();
+    if (revision !== this._configurationRevision || host !== this.shadowRoot.getElementById("live-host")) return;
     if (!this._liveEntityId || !this._hass.states?.[this._liveEntityId]) {
       host.innerHTML = `
         <div class="panel-message">
@@ -787,6 +936,8 @@ class UfanetArchiveCard extends HTMLElement {
         show_name: false,
         show_state: false,
       });
+      if (revision !== this._configurationRevision || host !== this.shadowRoot.getElementById("live-host")) return;
+      if (this._liveCard) return;
       card.hass = this._hass;
       this._liveCard = card;
       host.textContent = "";
@@ -861,7 +1012,6 @@ class UfanetArchiveCard extends HTMLElement {
         {
           id: response.invite_id,
           device_id: this._deviceId,
-          skud_id: response.skud_id,
           url: response.url,
           created_at: response.created_at,
           access_id: response.access_id ?? null,
@@ -1410,6 +1560,7 @@ class UfanetArchiveCard extends HTMLElement {
   }
 
   async _callResponseService(service, serviceData) {
+    const revision = this._configurationRevision;
     const result = await this._hass.callWS({
       type: "call_service",
       domain: "ufanet_intercom",
@@ -1417,6 +1568,7 @@ class UfanetArchiveCard extends HTMLElement {
       service_data: serviceData,
       return_response: true,
     });
+    if (revision !== this._configurationRevision) throw new Error("Настройки камеры изменились");
     return result?.response ?? result;
   }
 
@@ -1901,8 +2053,7 @@ class UfanetArchiveCard extends HTMLElement {
       );
     }
 
-    const start = `${resolved.date}T${this._secondsToTime(resolved.seconds)}`;
-    await this._loadStart(start);
+    await this._loadEpoch(resolved.epoch);
   }
 
   async _loadEpoch(epoch) {
@@ -1912,6 +2063,9 @@ class UfanetArchiveCard extends HTMLElement {
   async _loadStart(start) {
     if (this._loading) return;
 
+    const revision = this._configurationRevision;
+    const isCurrent = () => revision === this._configurationRevision &&
+      this._activeTab === "archive" && this._pendingCameraEpoch == null;
     this._loading = true;
     this._setButtonsDisabled(true);
     this._setStatus("Загрузка видео…", "info");
@@ -1923,9 +2077,12 @@ class UfanetArchiveCard extends HTMLElement {
         duration: this._duration(),
       });
 
+      if (!isCurrent()) return;
       if (!response?.url) {
         throw new Error("Сервис не вернул URL архива");
       }
+      await this._ensureHlsPlayer();
+      if (!isCurrent()) return;
 
       this._currentEpoch = Date.parse(response.start_utc) / 1000;
       this._archiveDownload = null;
@@ -1940,13 +2097,17 @@ class UfanetArchiveCard extends HTMLElement {
             : "";
       }
 
-      await this._setPlayerUrl(response.url);
+      this._setPlayerUrl(response.url);
       this._setStatus(`Архив: ${this._formatDisplayTime(this._currentEpoch)}`, "ok");
     } catch (err) {
-      this._setStatus(this._errorText(err), "error");
+      if (isCurrent()) this._setStatus(this._errorText(err), "error");
     } finally {
       this._loading = false;
       this._setButtonsDisabled(false);
+      if (this._initialized && this._activeTab === "archive" &&
+          (revision !== this._configurationRevision || this._pendingCameraEpoch != null)) {
+        void this._initializeArchive();
+      }
     }
   }
 
@@ -2428,7 +2589,10 @@ class UfanetArchiveCard extends HTMLElement {
 
   async _revokeOtherFcmSessions() {
     if (!this._deviceId || this._fcmSessionsLoading || !this._fcmSessions) return;
-    const count = Number(this._fcmSessions.revocable_count || 0);
+    const expectedRefs = (this._fcmSessions.sessions || [])
+        .filter((row) => row.protected === false)
+        .map((row) => row.session_ref);
+    const count = expectedRefs.length;
     if (!Number.isInteger(count) || count < 1) {
       this._setFcmSessionStatus("Нет сессий, доступных для массового отзыва", "info");
       return;
@@ -2453,7 +2617,7 @@ class UfanetArchiveCard extends HTMLElement {
     try {
       const response = await this._callResponseService("revoke_other_fcm_sessions", {
         device_id: this._deviceId,
-        expected_count: count,
+        expected_refs: expectedRefs,
         confirm: true,
       });
       this._fcmSessions = null;
@@ -2589,8 +2753,6 @@ class UfanetArchiveCard extends HTMLElement {
     ]);
 
     this._diagnosticSection(host, "Камера / UCAMS", [
-      ["Camera number", camera.number],
-      ["Server", camera.server_domain],
       ["Vendor", camera.server_vendor],
       ["Timezone", camera.timezone],
       ["Потоков", camera.streams_count],
@@ -2907,9 +3069,7 @@ class UfanetArchiveCard extends HTMLElement {
     meta.textContent = details.join(" • ");
   }
 
-  async _setPlayerUrl(url) {
-    await this._ensureHlsPlayer();
-
+  _setPlayerUrl(url) {
     if (!this._player) {
       const host = this.shadowRoot.getElementById("player-host");
       host.textContent = "";
@@ -3511,6 +3671,7 @@ class UfanetArchiveCard extends HTMLElement {
     if (!this.shadowRoot || !this._config) return;
 
     this._liveCard = null;
+    this._player = null;
 
     this.shadowRoot.innerHTML = `
       <style>
@@ -4162,13 +4323,15 @@ class UfanetArchiveCard extends HTMLElement {
       </style>
 
       <ha-card>
-        <div class="header">${this._config.title || "Домофон Ufanet"}</div>
+        <div class="header">${this._escapeHtml(this._config.title || "Домофон Ufanet")}</div>
 
         <div class="tabs" role="tablist" aria-label="Раздел домофона">
           <button id="tab-live" class="tab-button" type="button" role="tab">LIVE</button>
           <button id="tab-archive" class="tab-button" type="button" role="tab">АРХИВ</button>
           <button id="tab-guests" class="tab-button" type="button" role="tab">ГОСТИ</button>
           <button id="tab-sessions" class="tab-button" type="button" role="tab">УСТРОЙСТВА</button>
+          <button id="tab-billing" class="tab-button" type="button" role="tab">СЧЕТА</button>
+          <button id="tab-notifications" class="tab-button" type="button" role="tab">УВЕДОМЛЕНИЯ</button>
           <button id="tab-diagnostics" class="tab-button" type="button" role="tab">ДИАГНОСТИКА</button>
         </div>
 
@@ -4412,6 +4575,18 @@ class UfanetArchiveCard extends HTMLElement {
           <div id="fcm-session-status" class="fcm-session-status">Готово</div>
         </section>
 
+        <section id="panel-billing" class="panel" role="tabpanel" hidden>
+          <div id="billing-host">
+            <div class="panel-message">Загрузка раздела «Счета»…</div>
+          </div>
+        </section>
+
+        <section id="panel-notifications" class="panel" role="tabpanel" hidden>
+          <div id="notifications-host">
+            <div class="panel-message">Загрузка раздела «Уведомления»…</div>
+          </div>
+        </section>
+
         <section id="panel-diagnostics" class="panel" role="tabpanel" hidden>
           <div class="diagnostics-toolbar">
             <span class="diagnostics-toolbar-title">Техническое состояние Ufanet Intercom</span>
@@ -4437,6 +4612,8 @@ class UfanetArchiveCard extends HTMLElement {
     this.shadowRoot.getElementById("tab-archive")?.addEventListener("click", () => this._setActiveTab("archive"));
     this.shadowRoot.getElementById("tab-guests")?.addEventListener("click", () => this._setActiveTab("guests"));
     this.shadowRoot.getElementById("tab-sessions")?.addEventListener("click", () => this._setActiveTab("sessions"));
+    this.shadowRoot.getElementById("tab-billing")?.addEventListener("click", () => this._setActiveTab("billing"));
+    this.shadowRoot.getElementById("tab-notifications")?.addEventListener("click", () => this._setActiveTab("notifications"));
     this.shadowRoot.getElementById("tab-diagnostics")?.addEventListener("click", () => this._setActiveTab("diagnostics"));
 
     this.shadowRoot.getElementById("live-open-door")?.addEventListener(

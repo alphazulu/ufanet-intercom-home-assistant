@@ -43,6 +43,7 @@ async def test_enrollment_helper_uses_native_auto_collect_endpoint() -> None:
     api._async_ufanet_json.assert_awaited_once_with(
         "POST",
         "/api/v4/key/skud/424242/auto_collect/enable/",
+        retry_auth=False,
     )
 
 

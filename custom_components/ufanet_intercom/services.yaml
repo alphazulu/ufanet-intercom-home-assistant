@@ -360,7 +360,7 @@ revoke_authorized_device:
 
 revoke_other_authorized_devices:
   name: Revoke other Ufanet device authorizations
-  description: Revoke the current snapshot of all non-Home-Assistant Ufanet device authorizations through logout_device. Requires the exact revocable_count returned by list_authorized_devices and aborts if it changed.
+  description: Revoke the current snapshot of all non-Home-Assistant Ufanet device authorizations through logout_device. Requires the exact eligible device references from list_authorized_devices.
   fields:
     device_id:
       name: Intercom
@@ -368,15 +368,12 @@ revoke_other_authorized_devices:
       selector:
         device:
           integration: ufanet_intercom
-    expected_count:
-      name: Expected revocable authorizations
-      description: Exact revocable_count returned by the most recent list_authorized_devices call.
+    expected_refs:
+      name: Confirmed device references
+      description: Exact list of eligible opaque references from the most recent inventory response.
       required: true
       selector:
-        number:
-          min: 1
-          step: 1
-          mode: box
+        object:
     confirm:
       name: Confirm mass revocation
       description: Must be enabled to perform the destructive authorization revoke.
@@ -420,7 +417,7 @@ unregister_fcm_registration:
 
 unregister_other_fcm_registrations:
   name: Unregister other FCM push registrations
-  description: Advanced destructive action that calls DELETE /api/v0/fcm/ for the current snapshot of all non-Home-Assistant registrations. It does not call logout_device; each deleted registration should be treated as also losing its refresh authorization chain based on the live single-target test.
+  description: Advanced destructive action that calls DELETE /api/v0/fcm/ for the confirmed set of non-Home-Assistant registrations. It does not call logout_device; each deleted registration should be treated as also losing its refresh authorization chain based on the live single-target test.
   fields:
     device_id:
       name: Intercom
@@ -428,15 +425,12 @@ unregister_other_fcm_registrations:
       selector:
         device:
           integration: ufanet_intercom
-    expected_count:
-      name: Expected removable registrations
-      description: Exact removable_count returned by the most recent list_fcm_registrations call.
+    expected_refs:
+      name: Confirmed device references
+      description: Exact list of eligible opaque references from the most recent inventory response.
       required: true
       selector:
-        number:
-          min: 1
-          step: 1
-          mode: box
+        object:
     confirm:
       name: Confirm mass FCM cleanup
       description: Must be enabled to remove the provider push registrations and invalidate their tested refresh authorization chains.
@@ -488,15 +482,12 @@ revoke_other_fcm_sessions:
       selector:
         device:
           integration: ufanet_intercom
-    expected_count:
-      name: Expected revocable sessions
-      description: Exact revocable_count returned by the most recent list_fcm_sessions call.
+    expected_refs:
+      name: Confirmed device references
+      description: Exact list of eligible opaque references from the most recent inventory response.
       required: true
       selector:
-        number:
-          min: 1
-          step: 1
-          mode: box
+        object:
     confirm:
       name: Confirm mass revocation
       description: Must be enabled to perform the destructive action.
@@ -542,7 +533,7 @@ rename_physical_key:
 
 get_physical_key_passages:
   name: Get physical key passage history
-  description: Return one privacy-safe page of passage times for a physical key selected by opaque key_ref. Provider key IDs, provider key names and raw response fields are never returned.
+  description: Return a page of passages for one key selected by opaque key_ref or for all keys assigned to the intercom.
   fields:
     device_id:
       name: Intercom
@@ -553,8 +544,7 @@ get_physical_key_passages:
           integration: ufanet_intercom
     key_ref:
       name: Key reference
-      description: Opaque key_ref returned by List physical keys. Raw provider key IDs are not accepted.
-      required: true
+      description: Opaque key_ref from List physical keys. Omit to list passages for all assigned keys.
       selector:
         text:
     page:
@@ -566,5 +556,51 @@ get_physical_key_passages:
         number:
           min: 0
           max: 1000
+          step: 1
+          mode: box
+get_notifications:
+  name: Get Ufanet notifications
+  description: Return a page of the Ufanet account notification inbox. Requires a Home Assistant administrator.
+  fields:
+    config_entry_id:
+      name: Ufanet configuration entry ID
+      description: Select the account if more than one Ufanet configuration entry is loaded.
+      selector:
+        text:
+    device_id:
+      name: Ufanet device
+      description: Use the Ufanet configuration entry associated with this device.
+      selector:
+        device:
+          integration: ufanet_intercom
+    page:
+      name: Notification page
+      default: 1
+      selector:
+        number:
+          min: 1
+          step: 1
+          mode: box
+get_billing:
+  name: Get bills and balances
+  description: Return Ufanet contract balances and one page of SmartMoney invoices. Requires a Home Assistant administrator.
+  fields:
+    config_entry_id:
+      name: Ufanet configuration entry ID
+      description: Select the account if more than one Ufanet configuration entry is loaded.
+      selector:
+        text:
+    device_id:
+      name: Ufanet device
+      description: Use the Ufanet configuration entry associated with this device.
+      selector:
+        device:
+          integration: ufanet_intercom
+    page:
+      name: Invoice page
+      default: 1
+      selector:
+        number:
+          min: 1
           step: 1
           mode: box

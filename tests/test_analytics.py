@@ -388,3 +388,125 @@ async def test_coordinator_sanitizes_api_error_and_rolls_back_partial_cursor(
     assert coordinator._cursors == {"CAM-A": old_a, "CAM-B": old_b}  # noqa: SLF001
     assert coordinator.new_events == {}
     coordinator._store.async_save.assert_not_awaited()  # noqa: SLF001
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ([], "capability response"),
+        ({"results": [None]}, "capability item"),
+        ({"results": [{"number": False}]}, "camera reference"),
+        ({"results": [{"number": "fixture", "analytics": "motion_alarm"}]}, "capability list"),
+        ({"results": [{"number": "fixture", "analytics": [1]}]}, "capability list"),
+    ],
+)
+async def test_capability_rejects_malformed_provider_data(payload, message):
+    api = SimpleNamespace(_async_ucams_json=AsyncMock(return_value=payload))
+    with pytest.raises(UfanetResponseError, match=message):
+        await async_get_motion_capabilities(api, ["fixture"])
+
+
+async def test_capability_discovery_skips_empty_and_unrequested_cameras():
+    api = SimpleNamespace(_async_ucams_json=AsyncMock(return_value={
+        "results": [
+            {"number": "fixture"},
+            {"number": "another", "analytics": ["motion_alarm"]},
+        ]
+    }))
+    assert await async_get_motion_capabilities(api, []) == set()
+    api._async_ucams_json.assert_not_awaited()
+    assert await async_get_motion_capabilities(api, ["fixture"]) == set()
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ([], "analytics response"),
+        ({"results": None}, "analytics response"),
+        ({**_page(), "count": None}, "analytics response"),
+        ({**_page(), "count": True}, "analytics response"),
+        ({**_page(), "count": -1}, "analytics response"),
+        ({**_page(), "page": []}, "analytics response"),
+        ({**_page(), "page": {"all": -1}}, "pagination"),
+        ({**_page(), "page": {"all": True}}, "pagination"),
+        ({**_page(), "page": {}}, "pagination"),
+        (_page(None), "analytics item"),
+        (_page({"id": 7, "date": "invalid"}), "invalid date"),
+    ],
+)
+async def test_motion_event_response_validation(payload, message):
+    api = SimpleNamespace(_async_ucams_json=AsyncMock(return_value=payload))
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with pytest.raises(UfanetResponseError, match=message):
+        await async_get_motion_events(api, "fixture", start=start, end=start + timedelta(days=1))
+
+
+async def test_truncated_motion_window_fails_when_it_cannot_be_subdivided():
+    api = SimpleNamespace(_async_ucams_json=AsyncMock(return_value=_page(count=5)))
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with pytest.raises(UfanetResponseError, match="too dense"):
+        await _async_collect_motion_events(api, "fixture", start=start, end=start + timedelta(milliseconds=1))
+    api._async_ucams_json.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("raw", "reason"),
+    [
+        ("bad state", "schema"),
+        ({"cameras": {"fixture": []}}, "item"),
+        ({"cameras": {"fixture": {"date": "2026-01-01T00:00:00Z", "ids": True}}}, "IDs"),
+        ({"cameras": {"fixture": {"date": "2026-01-01T00:00:00Z", "ids": [True]}}}, "IDs"),
+    ],
+)
+def test_invalid_stored_motion_cursors_are_rejected(raw, reason):
+    with pytest.raises((ValueError, TypeError), match=reason):
+        _parse_cursors(raw)
+
+
+def test_empty_motion_state_and_older_pages_keep_cursor_monotonic():
+    assert _parse_cursors(None) == {}
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    cursor = _MotionCursor(now, frozenset({1}))
+    assert _advance_cursor(cursor, []) == (cursor, [])
+    older = {"occurred_at": now - timedelta(seconds=1), "cursor_id": 2}
+    assert _advance_cursor(cursor, [older]) == (cursor, [])
+    with pytest.raises(ValueError, match="baseline_at"):
+        _advance_cursor(None, [])
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+async def test_motion_runtime_recovers_store_then_persists_only_new_cursor(hass, corrupt):
+    api = SimpleNamespace(_async_ucams_json=AsyncMock(side_effect=[
+        {"results": [{"number": "fixture", "analytics": ["motion_alarm"]}]},
+        _page(),
+        {"results": [{"number": "fixture", "analytics": ["motion_alarm"]}]},
+        _page(),
+    ]))
+    runtime = UfanetMotionAnalyticsCoordinator(hass, api, "fixture", {})
+    assert await runtime._async_update_data() == {}
+    runtime._store = SimpleNamespace(
+        async_load=AsyncMock(return_value={"cameras": "bad"} if corrupt else None),
+        async_save=AsyncMock(),
+    )
+    await runtime.async_initialize()
+    runtime.camera_by_skud = {1: "fixture", 2: "unsupported"}
+    assert await runtime._async_update_data() == {1: {"supported": True, "last_event_at": None}}
+    assert runtime.diagnostic_summary()["stored_cursor_count"] == 1
+    assert await runtime._async_update_data() == {1: {"supported": True, "last_event_at": None}}
+    runtime._store.async_save.assert_awaited_once()
+    assert runtime.new_events == {}
+
+
+async def test_failed_motion_cursor_save_keeps_previous_batch_replayable(hass):
+    api = SimpleNamespace(_async_ucams_json=AsyncMock(side_effect=[
+        {"results": [{"number": "fixture", "analytics": ["motion_alarm"]}]},
+        _page({"id": 9, "date": "2026-01-01T00:00:01Z"}),
+    ]))
+    runtime = UfanetMotionAnalyticsCoordinator(hass, api, "fixture", {1: "fixture"})
+    prior = _MotionCursor(datetime(2026, 1, 1, tzinfo=timezone.utc), frozenset({8}))
+    runtime._cursors = {"fixture": prior}
+    runtime._store = SimpleNamespace(async_save=AsyncMock(side_effect=OSError("store unavailable")))
+    with pytest.raises(UpdateFailed, match="Unable to save motion analytics cursor"):
+        await runtime._async_update_data()
+    assert runtime.new_events == {}
+    assert runtime._cursors == {"fixture": prior}

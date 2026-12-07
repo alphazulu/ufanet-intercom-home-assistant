@@ -14,7 +14,7 @@ from homeassistant.helpers.event import async_call_later
 
 from .const import DOMAIN, EVENT_INTERCOM_CALL, INCOMING_CALL_STATE_SECONDS
 from .coordinator import UfanetCoordinator
-from .entity import device_info
+from .entity import device_info, intercom_ref
 
 
 async def async_setup_entry(
@@ -27,7 +27,7 @@ async def async_setup_entry(
     coordinator: UfanetCoordinator = runtime["coordinator"]
 
     async_add_entities(
-        UfanetIncomingCallBinarySensor(skud)
+        UfanetIncomingCallBinarySensor(skud, entry_id=entry.entry_id)
         for skud in coordinator.data.values()
         if skud.get("cctv_number")
     )
@@ -41,8 +41,9 @@ class UfanetIncomingCallBinarySensor(BinarySensorEntity):
     _attr_icon = "mdi:bell-ring"
     _attr_is_on = False
 
-    def __init__(self, skud: dict[str, Any]) -> None:
+    def __init__(self, skud: dict[str, Any], *, entry_id: str) -> None:
         self.skud_id = int(skud["id"])
+        self._intercom_ref = intercom_ref(self.skud_id, entry_id)
         self._attr_unique_id = f"{self.skud_id}_incoming_call"
         self._attr_device_info = device_info(skud)
         self._cancel_turn_off: Callable[[], None] | None = None
@@ -61,7 +62,7 @@ class UfanetIncomingCallBinarySensor(BinarySensorEntity):
     @callback
     def _async_handle_call(self, event: Event) -> None:
         """Turn on for a confirmed call belonging to this intercom."""
-        if event.data.get("skud_id") != self.skud_id:
+        if event.data.get("intercom_ref") != self._intercom_ref:
             return
 
         self._async_cancel_turn_off()

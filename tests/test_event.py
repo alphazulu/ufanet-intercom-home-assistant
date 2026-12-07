@@ -10,6 +10,7 @@ from homeassistant.components.event import DoorbellEventType, EventDeviceClass
 from homeassistant.core import Event
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.ufanet_intercom.entity import intercom_ref
 from custom_components.ufanet_intercom.const import (
     DOMAIN,
     EVENT_INTERCOM_CALL,
@@ -52,7 +53,7 @@ def test_incoming_call_event_keeps_only_notification_safe_attributes() -> None:
         Event(
             EVENT_INTERCOM_CALL,
             {
-                "skud_id": 7,
+                "intercom_ref": intercom_ref(7),
                 "device_id": "ha-device-id",
                 "device_name": "Front door",
                 "uuid": "call-uuid",
@@ -88,7 +89,7 @@ def test_incoming_call_event_ignores_other_intercoms() -> None:
     entity.async_write_ha_state = MagicMock()
 
     entity._async_handle_call(  # noqa: SLF001
-        Event(EVENT_INTERCOM_CALL, {"skud_id": 8, "uuid": "other"})
+        Event(EVENT_INTERCOM_CALL, {"intercom_ref": intercom_ref(8), "uuid": "other"})
     )
 
     assert entity.state is None
@@ -104,7 +105,7 @@ def test_key_passage_event_keeps_only_documented_attributes() -> None:
         Event(
             EVENT_KEY_PASSAGE,
             {
-                "skud_id": 7,
+                "intercom_ref": intercom_ref(7),
                 "device_id": "private-device-id",
                 "key_name": "Family key",
                 "occurred_at": "2026-09-01T00:00:00+00:00",
@@ -129,7 +130,7 @@ def test_key_passage_event_ignores_other_intercoms() -> None:
     entity.async_write_ha_state = MagicMock()
 
     entity._async_handle_passage(  # noqa: SLF001
-        Event(EVENT_KEY_PASSAGE, {"skud_id": 8, "key_name": "Other"})
+        Event(EVENT_KEY_PASSAGE, {"intercom_ref": intercom_ref(8), "key_name": "Other"})
     )
 
     assert entity.state is None
@@ -145,7 +146,7 @@ def test_motion_event_keeps_only_coarse_timestamp() -> None:
         Event(
             EVENT_MOTION_ANALYTICS,
             {
-                "skud_id": 7,
+                "intercom_ref": intercom_ref(7),
                 "device_id": "ha-device-id",
                 "device_name": "Front door",
                 "occurred_at": "2026-09-02T10:00:34.793780+00:00",
@@ -171,7 +172,7 @@ def test_motion_event_ignores_other_intercoms() -> None:
     entity.async_write_ha_state = MagicMock()
 
     entity._async_handle_motion(  # noqa: SLF001
-        Event(EVENT_MOTION_ANALYTICS, {"skud_id": 8, "occurred_at": "private"})
+        Event(EVENT_MOTION_ANALYTICS, {"intercom_ref": intercom_ref(8), "occurred_at": "private"})
     )
 
     assert entity.state is None
@@ -273,3 +274,44 @@ async def test_motion_entity_is_added_after_coordinator_recovers(hass) -> None:
         if isinstance(entity, UfanetMotionAnalyticsEvent)
     ]
     assert len(motion_entities) == 1
+
+
+async def test_event_setup_and_bus_listeners_are_scoped_to_account(hass):
+    entry = MockConfigEntry(domain=DOMAIN, title="Event fixture", data={})
+    entry.add_to_hass(hass)
+    passage = SimpleNamespace(
+        capability_known=True, supported_skud_ids={7}, data={7: {}},
+        last_update_success=True,
+        async_add_listener=MagicMock(return_value=lambda: None),
+    )
+    analytics = SimpleNamespace(
+        data=None, last_update_success=True,
+        async_add_listener=MagicMock(return_value=lambda: None),
+    )
+    hass.data[DOMAIN] = {
+        entry.entry_id: {
+            "coordinator": SimpleNamespace(data={7: _skud()}),
+            "call_coordinator": SimpleNamespace(last_update_success=True),
+            "key_passage_coordinator": passage,
+            "analytics_coordinator": analytics,
+        },
+    }
+    added = []
+    await async_setup_entry(hass, entry, added.extend)
+    assert [type(entity) for entity in added] == [UfanetIncomingCallEvent, UfanetKeyPassageEvent]
+    analytics.data = {7: {}}
+    analytics.async_add_listener.call_args.args[0]()
+    assert isinstance(added[-1], UfanetMotionAnalyticsEvent)
+
+    for event_type, entity in zip((EVENT_INTERCOM_CALL, EVENT_KEY_PASSAGE, EVENT_MOTION_ANALYTICS), added, strict=True):
+        entity.hass = hass
+        entity.async_write_ha_state = MagicMock()
+        entity.async_on_remove = MagicMock()
+        await entity.async_added_to_hass()
+        hass.bus.async_fire(event_type, {"intercom_ref": intercom_ref(7, "other-account")})
+        await hass.async_block_till_done()
+        entity.async_write_ha_state.assert_not_called()
+        hass.bus.async_fire(event_type, {"intercom_ref": intercom_ref(7, entry.entry_id)})
+        await hass.async_block_till_done()
+        entity.async_write_ha_state.assert_called_once()
+        entity.async_on_remove.call_args.args[0]()

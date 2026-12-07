@@ -12,6 +12,7 @@ from homeassistant.helpers import device_registry as dr
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.ufanet_intercom import key_management
+from custom_components.ufanet_intercom.api import UfanetConnectionError
 from custom_components.ufanet_intercom.const import (
     DOMAIN,
     SERVICE_LIST_PHYSICAL_KEYS,
@@ -133,6 +134,7 @@ async def test_list_physical_keys_hides_all_provider_identifiers(hass) -> None:
 @pytest.mark.asyncio
 async def test_rename_physical_key_uses_native_contract_and_verifies_refresh(hass) -> None:
     entry, device, api, coordinator = _install_runtime(hass)
+    api._async_ufanet_json.return_value = {"status": "ok", "detail": "Имя обновлено"}
     before = _key(41, "Old name")
     after = _key(41, "New name")
     api.physical_key_inventory = (before,)
@@ -163,6 +165,7 @@ async def test_rename_physical_key_uses_native_contract_and_verifies_refresh(has
         "POST",
         "/api/v4/key/edit/",
         json_body={"key_id": 41, "name": "New name"},
+        retry_auth=False,
     )
     assert coordinator.async_request_refresh.await_count == 2
     assert result == {
@@ -222,6 +225,7 @@ async def test_rename_retries_inventory_readback_without_reposting(
         "POST",
         "/api/v4/key/edit/",
         json_body={"key_id": 41, "name": "New name"},
+        retry_auth=False,
     )
     assert coordinator.async_request_refresh.await_count == 4
     assert result["renamed"] is True
@@ -328,3 +332,198 @@ async def test_rename_requires_post_write_inventory_confirmation(
     assert coordinator.async_request_refresh.await_count == (
         1 + len(key_management.RENAME_VERIFY_DELAYS)
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [(42, "must be text"), ("a" * 1000, "must not exceed"), ("A\nB", "control characters")],
+)
+def test_key_name_validation_rejects_bad_names(name, message):
+    with pytest.raises(ServiceValidationError, match=message):
+        key_management._normalize_new_name(name)
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        ("missing entry", "config entry"),
+        ("missing coordinator", "coordinator"),
+        ("refresh exception", "refresh"),
+        ("failed refresh", "refresh"),
+        ("unknown capability", "capability is unavailable"),
+        ("missing inventory", "inventory is unavailable"),
+        ("duplicate inventory", "inventory is invalid"),
+    ],
+)
+async def test_key_inventory_service_rejects_unreliable_state(hass, failure, message):
+    entry, device, api, coordinator = _install_runtime(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    if failure == "missing entry":
+        runtime.pop("entry")
+    elif failure == "missing coordinator":
+        runtime.pop("key_passage_coordinator")
+    elif failure == "refresh exception":
+        coordinator.async_request_refresh.side_effect = OSError("fixture disk")
+    elif failure == "failed refresh":
+        coordinator.last_update_success = False
+    elif failure == "unknown capability":
+        coordinator.capability_known = False
+        coordinator.supports_skud = lambda _: False
+    elif failure == "missing inventory":
+        coordinator.capability_known = True
+        coordinator.supports_skud = lambda _: True
+        api.physical_key_inventory = None
+    else:
+        api.physical_key_inventory = [_key(7, "One"), _key(7, "Two")]
+
+    with pytest.raises(HomeAssistantError, match=message):
+        await hass.services.async_call(
+            DOMAIN, SERVICE_LIST_PHYSICAL_KEYS, {"device_id": device.id},
+            blocking=True, return_response=True,
+        )
+
+
+@pytest.mark.parametrize("legacy_coordinator", [False, True])
+async def test_key_list_recovers_when_intercom_does_not_advertise_recording(
+    hass, legacy_coordinator
+):
+    entry, device, api, coordinator = _install_runtime(hass)
+    if legacy_coordinator:
+        coordinator.data = {}
+    else:
+        coordinator.capability_known = True
+        coordinator.supports_skud = lambda _: False
+    api.async_get_physical_keys = AsyncMock(return_value=[
+        _key(41, "Assigned"),
+        _key(42, "Different intercom", devices=(SKUD_ID + 1,)),
+    ])
+
+    result = await hass.services.async_call(
+        DOMAIN, SERVICE_LIST_PHYSICAL_KEYS, {"device_id": device.id},
+        blocking=True, return_response=True,
+    )
+    assert result["count"] == 1
+    assert result["keys"][0]["name"] == "Assigned"
+    assert result["recording_supported"] is False
+    api.async_get_physical_keys.assert_awaited_once()
+
+    with pytest.raises(ServiceValidationError, match="no longer present"):
+        await hass.services.async_call(
+            DOMAIN, SERVICE_RENAME_PHYSICAL_KEY,
+            {"device_id": device.id, "key_ref": physical_key_ref(entry.entry_id, SKUD_ID, 42), "new_name": "Changed"},
+            blocking=True, return_response=True,
+        )
+    api._async_ufanet_json.assert_not_awaited()
+
+
+async def test_key_rename_uses_inventory_directly_without_recording(hass):
+    entry, device, api, coordinator = _install_runtime(hass)
+    coordinator.capability_known = True
+    coordinator.supports_skud = lambda _: False
+    before = _key(41, "Old")
+    after = _key(41, "Changed")
+    api.async_get_physical_keys = AsyncMock(side_effect=[[before], [after]])
+
+    result = await hass.services.async_call(
+        DOMAIN, SERVICE_RENAME_PHYSICAL_KEY,
+        {"device_id": device.id, "key_ref": physical_key_ref(entry.entry_id, SKUD_ID, 41), "new_name": "Changed"},
+        blocking=True, return_response=True,
+    )
+
+    assert result["verified"] and result["renamed"] and result["name"] == "Changed"
+    coordinator.async_request_refresh.assert_awaited_once()
+    assert api.async_get_physical_keys.await_count == 2
+    api._async_ufanet_json.assert_awaited_once_with(
+        "POST", "/api/v4/key/edit/", json_body={"key_id": 41, "name": "Changed"},
+        retry_auth=False,
+    )
+
+
+async def test_key_list_reports_fallback_failure_without_showing_stale_keys(hass):
+    _entry, device, api, coordinator = _install_runtime(hass)
+    coordinator.capability_known = True
+    coordinator.supports_skud = lambda _: False
+    api.physical_key_inventory = (_key(41, "Stale"),)
+    api.async_get_physical_keys = AsyncMock(side_effect=UfanetConnectionError("offline"))
+    with pytest.raises(HomeAssistantError, match="Unable to refresh"):
+        await hass.services.async_call(
+            DOMAIN, SERVICE_LIST_PHYSICAL_KEYS, {"device_id": device.id},
+            blocking=True, return_response=True,
+        )
+
+
+@pytest.mark.parametrize("failure", ["ambiguous", "provider failure"])
+async def test_key_rename_never_writes_ambiguous_targets_or_retries_provider_failure(hass, failure):
+    entry, device, api, coordinator = _install_runtime(hass)
+    original = _key(41, "Old")
+    api.physical_key_inventory = [original, original] if failure == "ambiguous" else [original]
+    api._async_ufanet_json.side_effect = UfanetConnectionError("fixture")
+    with pytest.raises(HomeAssistantError, match="reference is invalid|rename request failed"):
+        await hass.services.async_call(
+            DOMAIN, SERVICE_RENAME_PHYSICAL_KEY,
+            {"device_id": device.id, "key_ref": physical_key_ref(entry.entry_id, SKUD_ID, 41), "new_name": "New"},
+            blocking=True, return_response=True,
+        )
+    assert api._async_ufanet_json.await_count == int(failure == "provider failure")
+    coordinator.async_request_refresh.assert_awaited_once()
+
+
+async def test_key_rename_handles_provider_refusal_inside_http_success(hass):
+    entry, device, api, coordinator = _install_runtime(hass)
+    api.physical_key_inventory = (_key(41, "Old"),)
+    api._async_ufanet_json.return_value = {
+        "status": "ok", "detail": "Данный функционал не доступен, необходимо обновить приложение",
+    }
+
+    with pytest.raises(ServiceValidationError, match="функция недоступна"):
+        await hass.services.async_call(
+            DOMAIN, SERVICE_RENAME_PHYSICAL_KEY,
+            {"device_id": device.id, "key_ref": physical_key_ref(entry.entry_id, SKUD_ID, 41), "new_name": "Changed"},
+            blocking=True, return_response=True,
+        )
+
+    api._async_ufanet_json.assert_awaited_once_with(
+        "POST", "/api/v4/key/edit/", json_body={"key_id": 41, "name": "Changed"},
+        retry_auth=False,
+    )
+    coordinator.async_request_refresh.assert_awaited_once()
+
+
+async def test_key_verification_ignores_transient_bad_readbacks(hass, monkeypatch):
+    entry, device, api, coordinator = _install_runtime(hass)
+    api.physical_key_inventory = [_key(41, "Old")]
+    monkeypatch.setattr(key_management, "RENAME_VERIFY_DELAYS", [0, 0.001, 0, 0, 0])
+    attempts = 0
+
+    async def refresh():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 2:
+            raise OSError("fixture transient failure")
+        if attempts == 3:
+            coordinator.last_update_success = False
+        else:
+            coordinator.last_update_success = True
+            if attempts == 4:
+                api.physical_key_inventory = None
+            elif attempts == 5:
+                api.physical_key_inventory = [{"devices": [SKUD_ID]}]
+            elif attempts == 6:
+                api.physical_key_inventory = [_key(41, "New")]
+
+    coordinator.async_request_refresh.side_effect = refresh
+    response = await hass.services.async_call(
+        DOMAIN, SERVICE_RENAME_PHYSICAL_KEY,
+        {"device_id": device.id, "key_ref": physical_key_ref(entry.entry_id, SKUD_ID, 41), "new_name": "New"},
+        blocking=True, return_response=True,
+    )
+    assert response["verified"] is True
+    assert attempts == 6
+    api._async_ufanet_json.assert_awaited_once()
+
+
+async def test_registering_key_services_twice_keeps_existing_handlers(hass):
+    _entry, _device, _api, _coordinator = _install_runtime(hass)
+    services_before = hass.services.async_services()[DOMAIN]
+    async_setup_key_services(hass)
+    assert hass.services.async_services()[DOMAIN] == services_before

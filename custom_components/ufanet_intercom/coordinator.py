@@ -307,6 +307,8 @@ class UfanetCallCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         self._initialized = False
         self._seen_uuids: set[str] = set()
         self._media_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._media_tasks: dict[str, tuple[str, asyncio.Task[None]]] = {}
+        self._media_slots = asyncio.Semaphore(4)
         super().__init__(
             hass,
             _LOGGER,
@@ -372,19 +374,56 @@ class UfanetCallCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             if previous is None or _event_timestamp(event) > _event_timestamp(previous):
                 latest_by_camera[camera] = event
 
-        # Always enrich latest sensor values. Media URLs are cached for a while
-        # and refreshed before their short-lived tokens become stale.
-        for camera, event in list(latest_by_camera.items()):
-            latest_by_camera[camera] = await self._async_enrich_media(event)
-
-        # New events need media even if they are not the latest event for a camera
-        # (for example, multiple calls arrive between polls).
-        enriched_new: list[dict[str, Any]] = []
-        for event in self.new_calls:
-            enriched_new.append(await self._async_enrich_media(event))
-        self.new_calls = sorted(enriched_new, key=_event_timestamp)
-
+        self.new_calls.sort(key=_event_timestamp)
+        now = time.monotonic()
+        self._media_cache = {
+            uuid: cached
+            for uuid, cached in self._media_cache.items()
+            if uuid in current_uuids and now - cached[0] < self.media_refresh_seconds
+        }
+        for camera, (uuid, task) in tuple(self._media_tasks.items()):
+            if str(latest_by_camera.get(camera, {}).get("uuid")) != uuid:
+                task.cancel()
+                self._media_tasks.pop(camera)
+        for camera, event in latest_by_camera.items():
+            uuid = str(event["uuid"])
+            if cached := self._media_cache.get(uuid):
+                latest_by_camera[camera] = self._event_with_media(event, cached[1])
+            elif camera not in self._media_tasks:
+                task = self.hass.async_create_background_task(
+                    self._async_update_media(camera, event),
+                    "Ufanet call media update",
+                    eager_start=False,
+                )
+                self._media_tasks[camera] = (uuid, task)
         return latest_by_camera
+
+    async def async_shutdown(self) -> None:
+        await super().async_shutdown()
+        tasks = [task for _, task in self._media_tasks.values()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._media_cache.clear()
+
+    async def _async_update_media(self, camera: str, event: dict[str, Any]) -> None:
+        try:
+            async with self._media_slots:
+                enriched = await self._async_enrich_media(event)
+            current = (self.data or {}).get(camera)
+            if (
+                self.last_update_success
+                and current is not None
+                and current.get("uuid") == event["uuid"]
+                and enriched != current
+            ):
+                self.data = {**self.data, camera: enriched}
+                self.async_update_listeners()
+        finally:
+            active = self._media_tasks.get(camera)
+            if active is not None and active[1] is asyncio.current_task():
+                self._media_tasks.pop(camera)
 
     async def _async_enrich_media(self, event: dict[str, Any]) -> dict[str, Any]:
         enriched = dict(event)
@@ -408,6 +447,11 @@ class UfanetCallCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                 return enriched
             self._media_cache[uuid] = (now, media)
 
+        return self._event_with_media(enriched, media)
+
+    @staticmethod
+    def _event_with_media(event: dict[str, Any], media: dict[str, Any]) -> dict[str, Any]:
+        enriched = dict(event)
         preview = media.get("preview")
         archive = media.get("url")
         if preview:

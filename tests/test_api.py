@@ -328,6 +328,7 @@ async def test_temporary_guest_create_uses_minutes_as_string(api: UfanetApi) -> 
         "POST",
         "/api/v1/skuds/skud_share_open/",
         json_body={"time": "180", "id": 424242},
+        retry_auth=False,
     )
 
 

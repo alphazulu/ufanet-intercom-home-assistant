@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -17,7 +19,10 @@ from custom_components.ufanet_intercom.coordinator import (
     UfanetCallCoordinator,
     UfanetCoordinator,
     UfanetKeyPassageCoordinator,
+    _PassageCursor,
+    _advance_passage_cursor,
     _event_timestamp,
+    _parse_passage_cursors,
 )
 
 
@@ -233,7 +238,9 @@ async def test_call_coordinator_first_poll_is_baseline_and_selects_latest_camera
     }
     coordinator = UfanetCallCoordinator(hass, api)
 
-    result = await coordinator._async_update_data()  # noqa: SLF001
+    await coordinator.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    result = coordinator.data
 
     assert coordinator.new_calls == []
     assert coordinator._initialized is True  # noqa: SLF001
@@ -246,32 +253,36 @@ async def test_call_coordinator_first_poll_is_baseline_and_selects_latest_camera
 
 
 @pytest.mark.asyncio
-async def test_call_coordinator_emits_only_new_calls_sorted_and_enriched(hass) -> None:
+async def test_call_coordinator_emits_events_without_waiting_for_media(hass) -> None:
     api = _api()
     coordinator = UfanetCallCoordinator(hass, api)
-    api.async_get_call_media.side_effect = lambda uuid: {
-        "preview": f"preview-{uuid}",
-        "url": f"archive-{uuid}",
-    }
+    media_released = asyncio.Event()
 
+    async def get_media(uuid):
+        await media_released.wait()
+        return {"preview": f"preview-{uuid}", "url": f"archive-{uuid}"}
+
+    api.async_get_call_media.side_effect = get_media
     api.async_get_call_history.return_value = [
         _event("baseline", "2026-08-28T10:00:00Z"),
     ]
-    await coordinator._async_update_data()  # noqa: SLF001
-
+    await coordinator.async_refresh()
     api.async_get_call_history.return_value = [
         _event("newer", "2026-08-28T10:03:00Z", "CAM2"),
         _event("baseline", "2026-08-28T10:00:00Z", "CAM1"),
         _event("new-older", "2026-08-28T10:02:00Z", "CAM1"),
     ]
-    result = await coordinator._async_update_data()  # noqa: SLF001
-
-    assert [item["uuid"] for item in coordinator.new_calls] == ["new-older", "newer"]
-    assert coordinator.new_calls[0]["preview_url"] == "preview-new-older"
-    assert coordinator.new_calls[1]["archive_url"] == "archive-newer"
-    assert result["CAM1"]["uuid"] == "new-older"
-    assert result["CAM2"]["uuid"] == "newer"
-    assert coordinator._seen_uuids == {"baseline", "new-older", "newer"}  # noqa: SLF001
+    try:
+        await asyncio.wait_for(coordinator.async_refresh(), timeout=1)
+        assert [item["uuid"] for item in coordinator.new_calls] == ["new-older", "newer"]
+        assert "preview_url" not in coordinator.data["CAM1"]
+        media_released.set()
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert coordinator.data["CAM1"]["preview_url"] == "preview-new-older"
+        assert coordinator.data["CAM2"]["archive_url"] == "archive-newer"
+        assert "baseline" not in coordinator._media_cache
+    finally:
+        await coordinator.async_shutdown()
 
 
 @pytest.mark.asyncio
@@ -362,3 +373,137 @@ def test_event_timestamp_handles_offsets_naive_and_invalid_values() -> None:
         tzinfo=timezone.utc
     )
     assert _event_timestamp({}) == datetime.min.replace(tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("failure", ["no capability", "unauthorized", "store"])
+async def test_key_passage_coordinator_optional_failure_paths(hass, failure):
+    api = _api()
+    api.async_get_key_recording_intercom_ids = AsyncMock(return_value=set() if failure == "no capability" else {7})
+    api.async_get_physical_keys = AsyncMock(return_value=[{"devices": [7, 404]}])
+    api.async_get_key_passage_history = AsyncMock(return_value=_passage_page({
+        "key_id": 1, "key_name": "Fixture", "timestamp": 1_700_000_000,
+    }))
+    if failure == "unauthorized":
+        api.async_get_physical_keys.side_effect = UfanetAuthError("fixture")
+    coordinator = UfanetKeyPassageCoordinator(hass, api, "fixture", {7})
+    coordinator._store = SimpleNamespace(
+        async_load=AsyncMock(side_effect=OSError("bad state")),
+        async_save=AsyncMock(side_effect=OSError("read-only storage")),
+    )
+    await coordinator.async_initialize()
+    assert not coordinator._cursors
+    if failure == "no capability":
+        assert await coordinator._async_update_data() == {}
+        api.async_get_physical_keys.assert_not_awaited()
+    elif failure == "unauthorized":
+        with pytest.raises(ConfigEntryAuthFailed):
+            await coordinator._async_update_data()
+    else:
+        with pytest.raises(UpdateFailed, match="save key-passage"):
+            await coordinator._async_update_data()
+        assert not coordinator._cursors
+        assert not coordinator.new_passages
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ({"intercoms": []}, "schema"),
+        ({"intercoms": {"7": None}}, "item"),
+        ({"intercoms": {"invalid": {}}}, "intercom"),
+        ({"intercoms": {"7": {"timestamp": 1, "key_ids": [False]}}}, "fields"),
+    ],
+)
+def test_malformed_key_passage_cursors_are_rejected(payload, message):
+    with pytest.raises((TypeError, ValueError), match=message):
+        _parse_passage_cursors(payload)
+
+
+def test_late_key_passage_page_cannot_move_cursor_backwards():
+    cursor = _PassageCursor(200, frozenset({1}))
+    older = {"key_id": 9, "timestamp": 100, "key_name": "Fixture"}
+    assert _advance_passage_cursor(cursor, [older]) == (cursor, [])
+
+
+async def test_call_coordinator_reuses_media_until_expiry_and_cancels_pending_on_shutdown(hass):
+    api = _api()
+    api.async_get_call_history.return_value = [
+        _event("fixture", "2026-01-02T03:04:05Z"),
+        _event("older", "2026-01-01T03:04:05Z"),
+    ]
+    api.async_get_call_media.return_value = {"preview": "https://example.invalid/fixture"}
+    coordinator = UfanetCallCoordinator(hass, api)
+    listener = MagicMock()
+    remove = coordinator.async_add_listener(listener)
+    coordinator.async_set_scan_interval(33)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await coordinator.async_refresh()
+    assert coordinator.data["CAM1"]["uuid"] == "fixture"
+    assert coordinator.data["CAM1"]["preview_url"].endswith("/fixture")
+    api.async_get_call_media.assert_awaited_once_with("fixture")
+
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def blocked(_uuid):
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    api.async_get_call_media.side_effect = blocked
+    api.async_get_call_history.return_value = [_event("new", "2026-01-02T04:04:05Z")]
+    await coordinator.async_refresh()
+    await asyncio.wait_for(started.wait(), 1)
+    await coordinator.async_shutdown()
+    assert cancelled.is_set()
+    assert not coordinator._media_tasks
+    assert not coordinator._media_cache
+    remove()
+
+
+def test_call_polling_updates_interval_before_any_entity_subscribes(hass):
+    coordinator = UfanetCallCoordinator(hass, _api())
+    coordinator._schedule_refresh = MagicMock()
+    coordinator.async_set_scan_interval(33)
+    assert coordinator.update_interval.total_seconds() == 33
+    coordinator._schedule_refresh.assert_not_called()
+
+
+async def test_repeated_call_poll_keeps_one_media_task_and_supersedes_it(hass):
+    api = _api()
+    api.async_get_call_history.return_value = [_event("previous", "2026-01-02T03:04:05Z")]
+    pending = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def get_media(uuid):
+        if uuid != "previous":
+            return {"preview": "https://example.invalid/current"}
+        pending.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            # A provider client can finish a response as cancellation arrives.
+            cancelled.set()
+            return {"preview": "https://example.invalid/stale"}
+
+    api.async_get_call_media.side_effect = get_media
+    coordinator = UfanetCallCoordinator(hass, api)
+    try:
+        await coordinator.async_refresh()
+        await asyncio.wait_for(pending.wait(), 1)
+        task = coordinator._media_tasks["CAM1"][1]
+        await coordinator.async_refresh()
+        assert coordinator._media_tasks["CAM1"][1] is task
+        api.async_get_call_media.assert_awaited_once_with("previous")
+
+        api.async_get_call_history.return_value = [_event("current", "2026-01-02T04:04:05Z")]
+        await coordinator.async_refresh()
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert cancelled.is_set()
+        assert task.done()
+        assert coordinator.data["CAM1"]["preview_url"].endswith("/current")
+    finally:
+        await coordinator.async_shutdown()

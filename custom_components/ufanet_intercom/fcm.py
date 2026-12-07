@@ -12,13 +12,16 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from firebase_messaging import FcmPushClient, FcmRegisterConfig
+from firebase_messaging.proto.mcs_pb2 import DataMessageStanza
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
+from http_ece import ECEException
 
 from .api import UfanetApi
+from .camera_notifications import CAMERA_PUSH_REASONS
 from .const import DOMAIN
 from .firebase_config import firebase_config_fingerprint
 
@@ -36,6 +39,48 @@ FCM_TRANSPORT_STALL_SECONDS = 180
 FCM_REPAIR_AFTER_SECONDS = 120
 FCM_RESTART_BASE_SECONDS = 5
 FCM_RESTART_MAX_SECONDS = 300
+
+
+class UfanetFcmPushClient(FcmPushClient):
+    """Normalize Web Push headers before firebase-messaging 0.4.5 decodes them."""
+
+    def _app_data_by_key(
+        self, msg: DataMessageStanza, key: str, do_not_raise: bool = False
+    ) -> str:
+        parameter = {"crypto-key": "dh", "encryption": "salt"}.get(key)
+        if parameter is None:
+            return super()._app_data_by_key(msg, key, do_not_raise)
+
+        header = super()._app_data_by_key(msg, key, do_not_raise=True)
+        for field in header.replace(",", ";").split(";"):
+            name, separator, value = field.partition("=")
+            if separator and name.strip().casefold() == parameter:
+                # The upstream reader strips the canonical "dh=" or "salt=" prefix.
+                encoded = value.strip().strip('"')
+                return f"{parameter}={encoded}"
+        if do_not_raise:
+            return ""
+        raise ECEException(f"Missing Web Push {parameter} parameter")
+
+    @staticmethod
+    def _decrypt_raw_data(
+        credentials: dict[str, dict[str, str]],
+        crypto_key_str: str,
+        salt_str: str,
+        raw_data: bytes,
+    ) -> bytes:
+        return FcmPushClient._decrypt_raw_data(
+            credentials,
+            crypto_key_str + "=" * (-len(crypto_key_str) % 4),
+            salt_str + "=" * (-len(salt_str) % 4),
+            raw_data,
+        )
+
+    def _handle_data_message(self, msg: DataMessageStanza) -> None:
+        try:
+            super()._handle_data_message(msg)
+        except (ValueError, ECEException) as err:
+            _LOGGER.debug("Skipping an invalid FCM payload (%s)", type(err).__name__)
 
 
 def _authorized_device_age_bucket(
@@ -71,7 +116,7 @@ def _authorized_device_age_bucket(
 
 
 def _fcm_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
-    return Store(hass, STORAGE_VERSION, f"ufanet_intercom.fcm.{entry_id}")
+    return Store(hass, STORAGE_VERSION, f"ufanet_intercom.fcm.{entry_id}", private=True)
 
 
 def _owned_device_id(state: Any) -> str | None:
@@ -212,6 +257,7 @@ class UfanetFcmManager:
         on_sip_push: Callable[[], Awaitable[None]],
         *,
         on_health_change: Callable[[bool], None] | None = None,
+        on_camera_push: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.hass = hass
         self.api = api
@@ -222,6 +268,7 @@ class UfanetFcmManager:
         self._state_issue_id = f"fcm_state_recovered_{entry.entry_id}"
         self._on_sip_push = on_sip_push
         self._on_health_change = on_health_change
+        self._on_camera_push = on_camera_push
         self._entry = entry
         self._store = _fcm_store(hass, entry.entry_id)
         self._state: dict[str, Any] = {}
@@ -359,13 +406,11 @@ class UfanetFcmManager:
         fingerprint = firebase_config_fingerprint(self.firebase_config)
         previous = self._state.get("firebase_config_fingerprint")
         if previous not in (None, fingerprint):
-            owned_device_id = _owned_device_id(self._state)
+            # State normalization has already supplied a valid virtual device ID.
+            # Only Firebase credentials change when the Firebase identity changes.
+            owned_device_id = self._state["ufanet_device_id"]
             self._state = self._default_state()
-            if owned_device_id is not None:
-                # The virtual Ufanet installation is independent from Firebase
-                # credentials. Reuse its validated ID so the restoring POST
-                # replaces the old token instead of leaving an orphaned device.
-                self._state["ufanet_device_id"] = owned_device_id
+            self._state["ufanet_device_id"] = owned_device_id
             recovery_reason = "firebase_identity_changed"
         self._state["firebase_config_fingerprint"] = fingerprint
 
@@ -412,7 +457,7 @@ class UfanetFcmManager:
                 bundle_id=self.firebase_config["package_name"],
                 persistend_ids=list(persistent_ids),
             )
-            self._client = FcmPushClient(
+            self._client = UfanetFcmPushClient(
                 self._handle_push,
                 config,
                 credentials=self._state.get("fcm_credentials"),
@@ -526,8 +571,7 @@ class UfanetFcmManager:
             self._delete_repair_issue()
             _LOGGER.info("Ufanet FCM transport is connected")
         else:
-            if self.listener_running:
-                self.last_disconnected_at = now
+            self.last_disconnected_at = now
             self._unhealthy_since = time.monotonic()
             _LOGGER.warning(
                 "Ufanet FCM transport disconnected; normal call-history polling restored"
@@ -567,9 +611,7 @@ class UfanetFcmManager:
         if self._sip_tasks:
             await asyncio.gather(*self._sip_tasks, return_exceptions=True)
         self._sip_tasks.clear()
-        self._queue_save()
-        if self._save_task is not None:
-            await self._save_task
+        await self._queue_save()
 
     async def async_unregister(self) -> bool:
         """Remove this manager's owned registration after FCM is disabled."""
@@ -733,14 +775,23 @@ class UfanetFcmManager:
         self.last_push_at = now
 
         persistent_ids = self._state.setdefault("persistent_ids", [])
+        duplicate = False
         if isinstance(persistent_ids, list) and persistent_id:
-            if persistent_id not in persistent_ids:
+            duplicate = persistent_id in persistent_ids
+            if not duplicate:
                 persistent_ids.append(persistent_id)
             del persistent_ids[:-MAX_PERSISTENT_IDS]
         self._queue_save()
 
         data = notification.get("data") if isinstance(notification, dict) else None
-        if not isinstance(data, dict) or data.get("reason") != "sip":
+        if not isinstance(data, dict):
+            return
+        reason = data.get("reason")
+        if not isinstance(reason, str):
+            return
+        if reason in CAMERA_PUSH_REASONS and self._on_camera_push is not None and not duplicate:
+            self._on_camera_push(data)
+        if reason != "sip":
             return
 
         self.received_sip_push_count += 1
@@ -766,13 +817,14 @@ class UfanetFcmManager:
                     type(err).__name__,
                 )
 
-    def _queue_save(self) -> None:
+    def _queue_save(self) -> asyncio.Task[None]:
         self._save_pending = True
         if self._save_task is None or self._save_task.done():
             self._save_task = self.hass.async_create_task(
                 self._async_save_loop(),
                 "ufanet_intercom_fcm_state_save",
             )
+        return self._save_task
 
     async def _async_save_loop(self) -> None:
         while self._save_pending:

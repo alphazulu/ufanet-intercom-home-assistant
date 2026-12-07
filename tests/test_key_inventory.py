@@ -167,3 +167,74 @@ async def test_failed_inventory_refresh_does_not_retain_previous_metadata(
         await api.async_get_physical_keys()
 
     assert api.physical_key_inventory == ()
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ({}, "no key list"),
+        ({"data": {"keys": [None]}}, "invalid item"),
+        ({"data": {"keys": [{"id": 7, "name": "Fixture", "external_id": "1", "create_date": 0, "devices": [0]}]}}, "invalid device"),
+    ],
+)
+async def test_key_inventory_rejects_malformed_results(api, payload, message):
+    api._async_ufanet_json = AsyncMock(return_value=payload)
+    with pytest.raises(UfanetResponseError, match=message):
+        await api.async_get_physical_keys()
+    assert api.physical_key_inventory == ()
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ([], "Unexpected"),
+        ({"count": True}, "invalid pagination"),
+        ({"count": -1}, "invalid pagination"),
+        ({"count": "1"}, "invalid pagination"),
+        ({"count": 0, "current_page": 0, "page_count": 0, "page_size": 0}, "no results"),
+        ({"count": 1, "current_page": 0, "page_count": 1, "page_size": 1, "results": [None]}, "invalid item"),
+    ],
+)
+async def test_key_passage_history_rejects_invalid_report(api, payload, message):
+    api._async_ufanet_json = AsyncMock(return_value=payload)
+    with pytest.raises(UfanetResponseError, match=message):
+        await api.async_get_key_passage_history(7)
+
+
+@pytest.mark.parametrize(("key", "time_passage"), [(True, 1), (None, 1), (7, False), (7, 0), (7, 10**20), (7, "1")])
+async def test_key_passage_history_rejects_invalid_key_and_timestamp(api, key, time_passage):
+    api._async_ufanet_json = AsyncMock(return_value={
+        "count": 1, "current_page": 0, "page_count": 1, "page_size": 1,
+        "results": [{"key": key, "key_name": "Fixture", "time_passage": time_passage}],
+    })
+    with pytest.raises(UfanetResponseError, match="invalid fields"):
+        await api.async_get_key_passage_history(7)
+
+
+async def test_key_passage_history_retains_integer_key(api):
+    api._async_ufanet_json = AsyncMock(return_value={
+        "count": 1, "current_page": 0, "page_count": 1, "page_size": 1,
+        "results": [{"key": 7, "key_name": "Fixture", "time_passage": 1}],
+    })
+    result = await api.async_get_key_passage_history(7)
+    assert result["results"][0]["key_id"] == 7
+
+
+@pytest.mark.parametrize("device", [None, "not a device"])
+async def test_key_inventory_invalid_device_reference_is_a_provider_schema_error(api, device):
+    api._async_ufanet_json = AsyncMock(return_value={
+        "data": {"keys": [{
+            "id": 7, "name": "Fixture", "external_id": "1", "create_date": 0, "devices": [device],
+        }]}
+    })
+    with pytest.raises(UfanetResponseError, match="invalid device reference"):
+        await api.async_get_physical_keys()
+
+
+async def test_key_passage_rejects_numeric_looking_non_decimal_character(api):
+    api._async_ufanet_json = AsyncMock(return_value={
+        "count": 1, "current_page": 0, "page_count": 1, "page_size": 1,
+        "results": [{"key": "²", "key_name": "Fixture", "time_passage": 1}],
+    })
+    with pytest.raises(UfanetResponseError, match="invalid fields"):
+        await api.async_get_key_passage_history(7)

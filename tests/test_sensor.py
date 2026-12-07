@@ -5,11 +5,18 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.ufanet_intercom.const import DOMAIN
 
 from custom_components.ufanet_intercom.sensor import (
     UfanetLastCallSensor,
     UfanetLastKeyPassageSensor,
     UfanetPhysicalKeyCountSensor,
+    async_setup_entry,
 )
 
 
@@ -110,3 +117,97 @@ def test_physical_key_sensor_exposes_sanitized_read_only_inventory() -> None:
     assert "key_id" not in serialized
     assert "external_id" not in serialized
     assert "Other intercom" not in serialized
+
+
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        (None, None),
+        ({"called_at": 123}, None),
+        ({"called_at": "bad date"}, None),
+        ({"called_at": "2026-01-02T03:04:05"}, None),
+        ({"called_at": "2026-01-02T03:04:05Z"}, datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)),
+    ],
+)
+def test_last_call_value_reports_only_aware_timestamps(row, expected):
+    coordinator = SimpleNamespace(last_update_success=True, data={"CAM-7": row})
+    sensor = UfanetLastCallSensor(coordinator, _skud())
+    assert sensor.native_value == expected
+    assert sensor.available
+    if row is None:
+        assert sensor.extra_state_attributes is None
+    coordinator.last_update_success = False
+    assert not sensor.available
+
+
+@pytest.mark.parametrize("capability_known", [True, False])
+async def test_sensor_platform_adds_new_capable_devices_once(hass, capability_known):
+    entry = MockConfigEntry(domain=DOMAIN, title="Sensors", data={})
+    entry.add_to_hass(hass)
+    passage = SimpleNamespace(
+        capability_known=capability_known, supported_skud_ids={7, 99} if capability_known else set(),
+        data={7: {}, 99: {}}, async_add_listener=MagicMock(return_value=lambda: None),
+    )
+    hass.data[DOMAIN] = {
+        entry.entry_id: {
+            "coordinator": SimpleNamespace(data={7: _skud(), 8: {"id": 8}}),
+            "call_coordinator": SimpleNamespace(),
+            "key_passage_coordinator": passage,
+        }
+    }
+    added = []
+    await async_setup_entry(hass, entry, added.extend)
+    assert [type(entity) for entity in added] == [
+        UfanetLastCallSensor, UfanetPhysicalKeyCountSensor, UfanetLastKeyPassageSensor,
+    ]
+    notify = passage.async_add_listener.call_args.args[0]
+    notify()
+    assert len(added) == 3
+    passage.supported_skud_ids.add(8)
+    passage.data[8] = {}
+    notify()
+    assert [entity.skud_id for entity in added[-2:]] == [8, 8]
+
+
+async def test_entity_listener_registration_and_removal():
+    def listen(_callback):
+        return MagicMock()
+
+    coordinator = SimpleNamespace(async_add_listener=MagicMock(side_effect=listen))
+    for entity_type in (UfanetLastCallSensor, UfanetPhysicalKeyCountSensor, UfanetLastKeyPassageSensor):
+        entity = entity_type(coordinator, _skud())
+        await entity.async_added_to_hass()
+        coordinator.async_add_listener.assert_called_with(entity.async_write_ha_state)
+        await entity.async_internal_will_remove_from_hass()
+    assert coordinator.async_add_listener.call_count == 3
+
+
+@pytest.mark.parametrize(
+    ("data", "healthy", "expected_count"),
+    [({}, False, None), ({7: {}}, True, None), ({7: {"key_count": 0}}, True, 0)],
+)
+def test_key_sensor_availability_when_history_or_inventory_is_missing(data, healthy, expected_count):
+    coordinator = SimpleNamespace(
+        last_update_success=healthy, data=data, supports_skud=lambda skud_id: skud_id == 7,
+    )
+    count = UfanetPhysicalKeyCountSensor(coordinator, _skud())
+    passage = UfanetLastKeyPassageSensor(coordinator, _skud())
+    assert count.native_value == expected_count
+    assert passage.available is healthy
+    assert passage.native_value is None
+    coordinator.data[7] = {"last_passage_at": 10**20, "history_healthy": False}
+    assert passage.native_value is None
+    assert not passage.available
+
+
+def test_key_names_survive_invalid_creation_timestamp_and_ignore_invalid_rows():
+    coordinator = SimpleNamespace(
+        api=SimpleNamespace(physical_key_inventory=[
+            None, {"devices": [7], "name": 9},
+            {"name": "Valid", "key_id": "unavailable", "created_at": 10**20, "devices": [7]},
+            {"name": "Missing date", "created_at": None, "devices": [7]},
+        ]),
+    )
+    assert UfanetPhysicalKeyCountSensor(coordinator, _skud()).extra_state_attributes == {
+        "keys": [{"name": "Valid", "created_at": None}, {"name": "Missing date", "created_at": None}],
+    }

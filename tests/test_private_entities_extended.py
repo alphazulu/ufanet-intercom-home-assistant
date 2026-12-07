@@ -248,3 +248,62 @@ def test_motion_entity_availability_and_event_without_provider_metadata() -> Non
     )
     assert entity._trigger_event.call_args_list[1].args == ("motion", {})
     entity.async_write_ha_state.assert_called_once_with()
+
+
+async def test_standalone_entities_attach_and_remove_runtime_listeners(hass):
+    manager, target, camera, controller = _manager()
+    remove_runtime = MagicMock()
+    remove_archive = MagicMock()
+    remove_motion = MagicMock()
+    manager.async_add_listener.return_value = remove_runtime
+    controller.async_add_listener.return_value = remove_archive
+    manager.analytics_coordinator.async_add_listener.return_value = remove_motion
+    archive = UfanetStandaloneArchiveCamera(manager, target, camera, controller)
+    archive.hass = hass
+    archive.async_write_ha_state = MagicMock()
+    archive.async_update_token = MagicMock()
+    entities = (
+        UfanetStandaloneCamera(manager, target, camera),
+        archive,
+        UfanetStandaloneArchiveDateTime(manager, target, camera, controller),
+        UfanetStandaloneArchiveDuration(manager, target, camera, controller),
+        UfanetStandaloneArchiveNavigationButton(manager, target, camera, controller, "latest"),
+        UfanetStandaloneMotionEvent(manager, target, camera),
+    )
+    with patch("homeassistant.components.camera.Camera.async_added_to_hass", AsyncMock()):
+        for entity in entities:
+            entity.async_on_remove = MagicMock()
+            await entity.async_added_to_hass()
+            assert entity.available
+
+    archive_update = controller.async_add_listener.call_args_list[0].args[0]
+    archive_update()
+    controller.async_get_stream_url.assert_not_awaited()
+    archive.stream = MagicMock()
+    archive_update()
+    await hass.async_block_till_done()
+    archive.stream.update_source.assert_called_once_with("https://media/archive.m3u8")
+    archive.stream = None
+    await archive._async_update_stream_source()
+    assert archive.async_update_token.call_count == 2
+
+    for entity in entities:
+        for registered in entity.async_on_remove.call_args_list:
+            registered.args[0]()
+    assert remove_runtime.call_count == len(entities)
+    assert remove_archive.call_count == 4
+    remove_motion.assert_called_once()
+
+
+async def test_private_events_skip_targets_removed_from_inventory(hass):
+    manager, target, _camera_item, _controller_item = _manager()
+    entry = MagicMock()
+    runtime = {"api": object(), "coordinator": MagicMock()}
+    manager.analytics_coordinator.data = {"missing": {}, target: {}}
+    with patch(
+        "custom_components.ufanet_intercom.private_entities.async_ensure_private_camera_runtime",
+        AsyncMock(return_value=manager),
+    ):
+        entities = []
+        await async_setup_private_event_entities(hass, entry, entities.extend, runtime)
+    assert [entity.target_ref for entity in entities] == [target]

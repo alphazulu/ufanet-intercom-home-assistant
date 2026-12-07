@@ -14,6 +14,8 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .media_process import async_communicate
+
 from .api import (
     UfanetApi,
     UfanetAuthError,
@@ -158,6 +160,7 @@ class UfanetLastCallImage(ImageEntity):
                 event.get("called_at"),
             ),
             f"{DOMAIN}_last_call_image_{self.skud_id}",
+            eager_start=False,
         )
         self.async_write_ha_state()
 
@@ -389,13 +392,8 @@ async def _async_run_preview_ffmpeg(
         raise UfanetFfmpegUnavailableError("ffmpeg executable is unavailable") from err
 
     try:
-        stdout, _stderr = await asyncio.wait_for(
-            process.communicate(),
-            timeout=PREVIEW_FRAME_TIMEOUT_SECONDS,
-        )
+        stdout, _stderr = await async_communicate(process, PREVIEW_FRAME_TIMEOUT_SECONDS)
     except TimeoutError as err:
-        process.kill()
-        await process.communicate()
         raise UfanetPreviewFrameError("ffmpeg frame extraction timed out") from err
 
     if process.returncode != 0:

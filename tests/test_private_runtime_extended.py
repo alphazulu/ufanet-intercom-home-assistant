@@ -212,28 +212,22 @@ def test_close_detaches_listeners_cancels_task_and_summarizes(hass) -> None:
 
 @pytest.mark.asyncio
 async def test_ensure_runtime_reuses_concurrent_initialization_and_recovers(hass) -> None:
-    manager = object.__new__(UfanetPrivateCameraRuntime)
     started = asyncio.Event()
     release = asyncio.Event()
 
-    async def initialize() -> None:
+    async def initialize(_manager) -> None:
         started.set()
         await release.wait()
 
-    manager.async_initialize = initialize  # type: ignore[method-assign]
     entry = MagicMock()
-    runtime: dict = {}
-    with (
-        patch.object(UfanetPrivateCameraRuntime, "__new__", return_value=manager),
-        patch.object(UfanetPrivateCameraRuntime, "__init__", return_value=None) as init,
-    ):
+    runtime = {"api": MagicMock(), "coordinator": MagicMock()}
+    with patch.object(UfanetPrivateCameraRuntime, "async_initialize", initialize):
         first = asyncio.create_task(async_ensure_private_camera_runtime(hass, entry, runtime))
         await started.wait()
         second = asyncio.create_task(async_ensure_private_camera_runtime(hass, entry, runtime))
         release.set()
-        assert await first is manager
+        manager = await first
         assert await second is manager
-        assert init.call_count == 1
         assert await async_ensure_private_camera_runtime(hass, entry, runtime) is manager
 
     bad_task = asyncio.create_task(asyncio.sleep(0))
@@ -248,16 +242,56 @@ async def test_ensure_runtime_reuses_concurrent_initialization_and_recovers(hass
 
 @pytest.mark.asyncio
 async def test_ensure_runtime_cleans_failed_initialization(hass) -> None:
-    manager = object.__new__(UfanetPrivateCameraRuntime)
-    manager.async_initialize = AsyncMock(  # type: ignore[method-assign]
-        side_effect=ValueError("boom")
-    )
-    runtime: dict = {}
-    with (
-        patch.object(UfanetPrivateCameraRuntime, "__new__", return_value=manager),
-        patch.object(UfanetPrivateCameraRuntime, "__init__", return_value=None),
-    ):
+    runtime = {"api": MagicMock(), "coordinator": MagicMock()}
+    with patch.object(UfanetPrivateCameraRuntime, "async_initialize", AsyncMock(side_effect=ValueError("boom"))):
         with pytest.raises(ValueError, match="boom"):
             await async_ensure_private_camera_runtime(hass, MagicMock(), runtime)
+
+    assert "private_camera_runtime" not in runtime
+    assert "_private_camera_runtime_task" not in runtime
+
+
+async def test_empty_inventory_and_analytics_recover_without_registering_cameras(hass):
+    manager, *_ = _manager(hass)
+    manager.coordinator.data = None
+    manager.analytics_coordinator.data = None
+    await manager.async_initialize()
+    assert manager.coordinator.data == {}
+    assert manager.analytics_coordinator.data == {}
+    assert not manager.archive_controllers
+    manager.close()
+    await manager._async_sync_runner()
+    assert not manager._sync_pending
+
+
+async def test_refreshing_motion_targets_survives_empty_result(hass):
+    manager, *_ = _manager(hass, cameras={})
+    manager.coordinator.data = {"A": _camera("A", archive=False)}
+    manager.analytics_coordinator.camera_by_skud = {}
+    manager.analytics_coordinator.data = None
+    await manager._async_sync_inventory(refresh_analytics=True)
+    assert manager.analytics_coordinator.data == {}
+    assert manager.analytics_coordinator.camera_by_skud == {private_camera_ref("A"): "A"}
+
+
+async def test_concurrent_failed_initialization_cleans_runtime_for_all_waiters(hass):
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def fail(_manager):
+        entered.set()
+        await release.wait()
+        raise ValueError("fixture initialization failure")
+
+    entry = MagicMock()
+    runtime = {"api": MagicMock(), "coordinator": MagicMock()}
+    with patch.object(UfanetPrivateCameraRuntime, "async_initialize", fail):
+        first = asyncio.create_task(async_ensure_private_camera_runtime(hass, entry, runtime))
+        await entered.wait()
+        second = asyncio.create_task(async_ensure_private_camera_runtime(hass, entry, runtime))
+        await asyncio.sleep(0)
+        release.set()
+        for result in await asyncio.gather(first, second, return_exceptions=True):
+            assert isinstance(result, ValueError)
     assert "private_camera_runtime" not in runtime
     assert "_private_camera_runtime_task" not in runtime

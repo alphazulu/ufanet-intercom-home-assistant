@@ -11,17 +11,20 @@ from homeassistant.components import frontend
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
+from .account_services import async_setup_notification_service
 from .analytics import UfanetMotionAnalyticsCoordinator
 from .api import UfanetAuthError, UfanetConnectionError, UfanetResponseError
 from .archive import UfanetArchiveController
 from .auto_export import UfanetCallAutoSaveManager
+from .billing import async_monitor_billing, async_remove_billing_state, async_setup_billing_service
+from .camera_notifications import async_publish_camera_notification
 from .const import (
     CALL_UPDATE_MODE_FCM,
     CONF_ARCHIVE_DEFAULT_DURATION,
@@ -40,7 +43,7 @@ from .const import (
     FCM_FALLBACK_SCAN_INTERVAL_SECONDS,
 )
 from .coordinator import UfanetCallCoordinator, UfanetCoordinator
-from .entity import device_name
+from .entity import device_name, intercom_ref
 from .fcm import (
     async_remove_stored_fcm_registration,
     async_retry_pending_fcm_unregister,
@@ -61,16 +64,19 @@ _LOGGER = logging.getLogger(__name__)
 _FRONTEND_DIR = Path(__file__).parent / "frontend"
 _ARCHIVE_CARD_PATH = _FRONTEND_DIR / "ufanet-archive-card.js"
 _ARCHIVE_CARD_URL = "/ufanet_intercom/ufanet-archive-card.js"
-_ARCHIVE_CARD_MODULE_URL = f"{_ARCHIVE_CARD_URL}?v=0.32.1"
+_ARCHIVE_CARD_MODULE_URL = f"{_ARCHIVE_CARD_URL}?v=0.33.0"
 _PHYSICAL_KEYS_CARD_PATH = _FRONTEND_DIR / "ufanet-physical-keys-card.js"
 _PHYSICAL_KEYS_CARD_URL = "/ufanet_intercom/ufanet-physical-keys-card.js"
-_PHYSICAL_KEYS_CARD_MODULE_URL = f"{_PHYSICAL_KEYS_CARD_URL}?v=0.32.1"
+_PHYSICAL_KEYS_CARD_MODULE_URL = f"{_PHYSICAL_KEYS_CARD_URL}?v=0.33.0"
 _KEY_HISTORY_CARD_PATH = _FRONTEND_DIR / "ufanet-key-history-card.js"
 _KEY_HISTORY_CARD_URL = "/ufanet_intercom/ufanet-key-history-card.js"
-_KEY_HISTORY_CARD_MODULE_URL = f"{_KEY_HISTORY_CARD_URL}?v=0.32.1"
+_KEY_HISTORY_CARD_MODULE_URL = f"{_KEY_HISTORY_CARD_URL}?v=0.33.0"
 _PRIVATE_CAMERA_CARD_PATH = _FRONTEND_DIR / "ufanet-private-camera-card.js"
 _PRIVATE_CAMERA_CARD_URL = "/ufanet_intercom/ufanet-private-camera-card.js"
-_PRIVATE_CAMERA_CARD_MODULE_URL = f"{_PRIVATE_CAMERA_CARD_URL}?v=0.32.1"
+_PRIVATE_CAMERA_CARD_MODULE_URL = f"{_PRIVATE_CAMERA_CARD_URL}?v=0.33.0"
+_BILLING_CARD_PATH = _FRONTEND_DIR / "ufanet-billing-card.js"
+_BILLING_CARD_URL = "/ufanet_intercom/ufanet-billing-card.js"
+_BILLING_CARD_MODULE_URL = f"{_BILLING_CARD_URL}?v=0.33.0"
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -171,6 +177,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async_setup_services(hass, guest_invite_store)
     async_setup_private_camera_services(hass)
     async_setup_key_services(hass)
+    async_setup_billing_service(hass)
+    async_setup_notification_service(hass)
 
     archive_card_exists = await hass.async_add_executor_job(
         _path_is_file,
@@ -187,6 +195,10 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     private_camera_card_exists = await hass.async_add_executor_job(
         _path_is_file,
         _PRIVATE_CAMERA_CARD_PATH,
+    )
+    billing_card_exists = await hass.async_add_executor_job(
+        _path_is_file,
+        _BILLING_CARD_PATH,
     )
 
     if archive_card_exists:
@@ -220,6 +232,10 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                     str(_PRIVATE_CAMERA_CARD_PATH),
                     False,
                 )
+            )
+        if billing_card_exists:
+            static_paths.append(
+                StaticPathConfig(_BILLING_CARD_URL, str(_BILLING_CARD_PATH), False)
             )
         await hass.http.async_register_static_paths(static_paths)
 
@@ -268,6 +284,13 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 "Ufanet standalone-camera card extension was not found at %s",
                 _PRIVATE_CAMERA_CARD_PATH,
             )
+
+        if billing_card_exists:
+            billing_registered = await _async_ensure_lovelace_module(
+                hass, _BILLING_CARD_MODULE_URL
+            )
+            if not billing_registered:
+                frontend.add_extra_js_url(hass, _BILLING_CARD_MODULE_URL)
 
         _LOGGER.info("Ufanet archive card resource URL: %s", _ARCHIVE_CARD_MODULE_URL)
         if physical_keys_card_exists:
@@ -410,7 +433,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await image_status_manager.async_initialize()
     fcm_manager: UfanetFcmManager | None = None
 
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
+    runtimes = hass.data.setdefault(DOMAIN, {})
+    runtime = {
         "api": api,
         "coordinator": coordinator,
         "call_coordinator": call_coordinator,
@@ -427,11 +451,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "fcm_cleanup_pending": fcm_cleanup_pending,
     }
 
+    runtimes[entry.entry_id] = runtime
+
+    @callback
+    def _rollback_runtime():
+        if runtimes.get(entry.entry_id) is not runtime:
+            return None
+        runtimes.pop(entry.entry_id)
+        image_status_manager.stop()
+        if fcm_manager is not None:
+            return fcm_manager.async_stop()
+        return None
+
+    entry.async_on_unload(_rollback_runtime)
+
     device_registry = dr.async_get(hass)
 
     def _handle_call_update() -> None:
         """Publish newly detected Ufanet calls on the Home Assistant event bus."""
-        for call in call_coordinator.new_calls:
+        new_calls = call_coordinator.new_calls
+        call_coordinator.new_calls = []
+        for call in new_calls:
             event_data = _call_event_data(call)
 
             camera_number = call.get("camera_number")
@@ -445,10 +485,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             )
             if skud is not None:
                 skud_id = int(skud["id"])
-                event_data["skud_id"] = skud_id
+                event_data["intercom_ref"] = intercom_ref(skud_id, entry.entry_id)
                 event_data["device_name"] = device_name(skud)
-                device = device_registry.async_get_device(
-                    identifiers={(DOMAIN, str(skud_id))},
+                device = device_registry.async_get_device_by_identifier(
+                    (DOMAIN, str(skud_id)), entry.entry_id,
                 )
                 if device is not None:
                     event_data["device_id"] = device.id
@@ -462,13 +502,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             skud = coordinator.data.get(skud_id)
             if skud is None:
                 continue
-            device = device_registry.async_get_device(
-                identifiers={(DOMAIN, str(skud_id))},
+            device = device_registry.async_get_device_by_identifier(
+                (DOMAIN, str(skud_id)), entry.entry_id,
             )
             for passage in passages:
                 event_data: dict[str, Any] = {
                     "type": "passage",
-                    "skud_id": skud_id,
+                    "intercom_ref": intercom_ref(skud_id, entry.entry_id),
                     "device_name": device_name(skud),
                     "key_name": passage["key_name"],
                     "occurred_at": passage["occurred_at"],
@@ -483,13 +523,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             skud = coordinator.data.get(skud_id)
             if skud is None:
                 continue
-            device = device_registry.async_get_device(
-                identifiers={(DOMAIN, str(skud_id))},
+            device = device_registry.async_get_device_by_identifier(
+                (DOMAIN, str(skud_id)), entry.entry_id,
             )
             for motion in events:
                 event_data: dict[str, Any] = {
                     "type": "motion",
-                    "skud_id": skud_id,
+                    "intercom_ref": intercom_ref(skud_id, entry.entry_id),
                     "device_name": device_name(skud),
                     "occurred_at": motion["occurred_at"],
                 }
@@ -498,6 +538,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 hass.bus.async_fire(EVENT_MOTION_ANALYTICS, event_data)
 
     if firebase_config is not None:
+
+        def _handle_camera_push(data: dict[str, Any]) -> None:
+            async_publish_camera_notification(
+                hass, entry.entry_id, coordinator.data, runtime.get("private_camera_runtime"), data
+            )
 
         def _handle_fcm_health_change(healthy: bool) -> None:
             call_coordinator.async_set_scan_interval(
@@ -513,9 +558,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             firebase_config,
             call_coordinator.async_request_refresh,
             on_health_change=_handle_fcm_health_change,
+            on_camera_push=_handle_camera_push,
         )
-        hass.data[DOMAIN][entry.entry_id]["fcm_manager"] = fcm_manager
-        await fcm_manager.async_start()
+        runtime["fcm_manager"] = fcm_manager
 
     # These listeners keep optional coordinators polling even when their entity
     # is disabled. They are registered after runtime setup so only new batches
@@ -529,13 +574,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     entry.async_on_unload(auto_save_manager.cancel_all)
 
-    try:
-        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    except Exception:
-        if fcm_manager is not None:
-            await fcm_manager.async_stop()
-        image_status_manager.stop()
-        raise
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    # Queued push messages may arrive as soon as the listener connects.
+    if fcm_manager is not None:
+        await fcm_manager.async_start()
 
     # Recover a very recent call after a Home Assistant/integration restart.
     # Duplicate export is prevented by the hashed call marker in the filename.
@@ -553,8 +596,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             )
             if skud is None:
                 continue
-            device = device_registry.async_get_device(
-                identifiers={(DOMAIN, str(int(skud["id"])))},
+            device = device_registry.async_get_device_by_identifier(
+                (DOMAIN, str(int(skud["id"]))), entry.entry_id,
             )
             if device is not None:
                 auto_save_manager.schedule(
@@ -563,6 +606,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     recovery=True,
                 )
 
+    entry.async_create_background_task(
+        hass, async_monitor_billing(hass, entry.entry_id, api), "Ufanet daily invoice check"
+    )
     return True
 
 
@@ -590,7 +636,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Remove the owned FCM registration and all private local FCM state."""
+    """Remove the owned FCM registration and private account state."""
+    await async_remove_billing_state(hass, entry.entry_id)
     api = UfanetApi(
         async_get_clientsession(hass),
         entry.data[CONF_USERNAME],
@@ -610,7 +657,6 @@ def _call_event_data(call: dict[str, Any]) -> dict[str, Any]:
         ("uuid", "uuid"),
         ("called_at", "called_at"),
         ("timezone", "timezone"),
-        ("camera_number", "camera_number"),
         ("address", "address"),
         ("porch", "porch"),
         ("flat", "flat"),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -11,6 +12,8 @@ from custom_components.ufanet_intercom.binary_sensor import (
     UfanetIncomingCallBinarySensor,
     async_setup_entry,
 )
+from custom_components.ufanet_intercom.entity import intercom_ref
+
 from custom_components.ufanet_intercom.const import (
     DOMAIN,
     EVENT_INTERCOM_CALL,
@@ -54,7 +57,7 @@ async def test_setup_creates_sensor_only_for_intercoms_with_camera(hass) -> None
 async def test_confirmed_call_turns_sensor_on_and_scheduled_reset_turns_it_off(
     hass,
 ) -> None:
-    sensor = UfanetIncomingCallBinarySensor(_skud())
+    sensor = UfanetIncomingCallBinarySensor(_skud(), entry_id="test-entry")
     sensor.hass = hass
     sensor.async_write_ha_state = MagicMock()
     cancel_turn_off = MagicMock()
@@ -65,12 +68,12 @@ async def test_confirmed_call_turns_sensor_on_and_scheduled_reset_turns_it_off(
     ) as call_later:
         await sensor.async_added_to_hass()
 
-        hass.bus.async_fire(EVENT_INTERCOM_CALL, {"skud_id": 99})
+        hass.bus.async_fire(EVENT_INTERCOM_CALL, {"intercom_ref": intercom_ref(99, "test-entry")})
         await hass.async_block_till_done()
         assert sensor.is_on is False
         call_later.assert_not_called()
 
-        hass.bus.async_fire(EVENT_INTERCOM_CALL, {"skud_id": 7})
+        hass.bus.async_fire(EVENT_INTERCOM_CALL, {"intercom_ref": intercom_ref(7, "test-entry")})
         await hass.async_block_till_done()
 
         assert sensor.is_on is True
@@ -88,7 +91,7 @@ async def test_confirmed_call_turns_sensor_on_and_scheduled_reset_turns_it_off(
 
 @pytest.mark.asyncio
 async def test_repeated_call_restarts_state_timer(hass) -> None:
-    sensor = UfanetIncomingCallBinarySensor(_skud())
+    sensor = UfanetIncomingCallBinarySensor(_skud(), entry_id="test-entry")
     sensor.hass = hass
     sensor.async_write_ha_state = MagicMock()
     first_cancel = MagicMock()
@@ -100,12 +103,24 @@ async def test_repeated_call_restarts_state_timer(hass) -> None:
     ) as call_later:
         await sensor.async_added_to_hass()
 
-        hass.bus.async_fire(EVENT_INTERCOM_CALL, {"skud_id": 7})
+        hass.bus.async_fire(EVENT_INTERCOM_CALL, {"intercom_ref": intercom_ref(7, "test-entry")})
         await hass.async_block_till_done()
-        hass.bus.async_fire(EVENT_INTERCOM_CALL, {"skud_id": 7})
+        hass.bus.async_fire(EVENT_INTERCOM_CALL, {"intercom_ref": intercom_ref(7, "test-entry")})
         await hass.async_block_till_done()
 
         assert sensor.is_on is True
         assert call_later.call_count == 2
         first_cancel.assert_called_once_with()
         second_cancel.assert_not_called()
+
+
+async def test_ring_sensor_rejects_matching_provider_intercom_from_another_account(hass):
+    sensor = UfanetIncomingCallBinarySensor(_skud(), entry_id="test-entry")
+    sensor.hass = hass
+    sensor.async_write_ha_state = MagicMock()
+    await sensor.async_added_to_hass()
+    hass.bus.async_fire(EVENT_INTERCOM_CALL, {"intercom_ref": intercom_ref(7, "another-account")})
+    await hass.async_block_till_done()
+    sensor._async_turn_off(datetime.now(timezone.utc))
+    assert not sensor.is_on
+    sensor.async_write_ha_state.assert_not_called()

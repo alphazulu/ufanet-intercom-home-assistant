@@ -15,7 +15,9 @@ Custom Home Assistant integration for Ufanet / «Умный дом» intercoms u
 - Native archive browsing with recording ranges, timeline zoom/pan, call markers, and read-only motion-event markers.
 - Intercom call history, `ufanet_intercom_call`, native **Incoming call** / **Last call image** entities, a doorbell EventEntity and visual device trigger.
 - Companion notification blueprint with immediate text delivery, private HA image replacement, optional guarded **Open door** action and direct **View camera** navigation.
+- Opt-in Companion blueprint for camera notifications with live and archive links.
 - Physical-key support for capable intercoms: read-only count/inventory, latest passage timestamp, passage EventEntity/device trigger, validation-only **Add physical key**, privacy-safe list/history/rename services using opaque `key_ref` values, and a **KEYS** Lovelace tab with selected-key passage history.
+- Administrator-only balances, SmartMoney invoices, daily unpaid-invoice reminders and the Ufanet notification journal.
 - Read-only UCAMS `motion_alarm` analytics with a **Motion detected** event entity, `ufanet_intercom_motion` event, visual device trigger and archive timeline markers.
 - Selectable call updates: polling by default or experimental low-latency FCM with safety polling.
 - Privacy-safe authorized-device management with canonical `logout_device` revocation, Home Assistant ownership protection, and a separate advanced FCM cleanup surface using opaque refs rather than raw provider IDs/tokens.
@@ -26,13 +28,13 @@ Custom Home Assistant integration for Ufanet / «Умный дом» intercoms u
 - Options Flow and privacy-conscious Home Assistant diagnostics.
 - Unified Lovelace card: `custom:ufanet-intercom-card`.
 
-## Current release and v0.32.1 hotfix candidate
+## Release v0.33.0
 
-Version **v0.32.0** was published on 2026-09-15 after the standalone-camera release candidate was merged and the final release state passed Tests, HACS/Hassfest and the repository release self-check. The `v0.32.0` tag points to that published `main` state.
+**v0.33.0** adds billing, the Ufanet notification journal, camera notification deep links and optional direct MP4 export. Review the event-filter and bulk-action migration notes before upgrading. [Changelog](CHANGELOG.md#0330)
 
-The current release-preparation branch is the **v0.32.1 hotfix candidate**. It addresses HACS review findings by resolving provider time zones through Home Assistant's asynchronous loader before archive/call/motion processing and requiring a Home Assistant administrator for every guest/shared-access response service. The synchronized candidate version is not a tag or published release; publication still requires exact-head CI, merge and separate explicit approval.
+### Earlier live validation
 
-Live-confirmed release evidence includes:
+The **v0.32.0** release introduced standalone-camera support. Previously recorded live evidence includes:
 
 - Android actionable incoming-call notifications from real Ufanet calls;
 - guarded **Open door** physically opening the configured door and **View camera** opening the selected same-device camera;
@@ -83,6 +85,8 @@ promoted to Confirmed from decompiled-client evidence or green CI alone.
 
 ### HACS custom repository
 
+As of 2026-12-07, [HACS default inclusion PR #10406](https://github.com/hacs/default/pull/10406) is open and awaiting review; this repository is not yet included in HACS default. Installation is available through a custom repository:
+
 1. HACS → **Custom repositories**.
 2. Add this GitHub repository as category **Integration**.
 3. Install **Ufanet Intercom**.
@@ -90,10 +94,10 @@ promoted to Confirmed from decompiled-client evidence or green CI alone.
 
 ## Lovelace card
 
-Add the main resource as a JavaScript module. For the v0.32.1 hotfix candidate the matching cache-bust URL is:
+Add the main resource as a JavaScript module with the URL for v0.33.0.
 
 ```text
-/ufanet_intercom/ufanet-archive-card.js?v=0.32.1
+/ufanet_intercom/ufanet-archive-card.js?v=0.33.0
 ```
 
 The `?v=` value must match the installed integration/card version.
@@ -162,6 +166,14 @@ The blueprint sends text immediately, then replaces the same stable-tag notifica
 
 Android has been live-tested through the complete v0.31.0 validation action lifecycle, including second-call supersession and post-open replacement. The only unperformed notification case is a negative test requiring a second Ufanet device; that live test was explicitly waived after the documented targeted security review, without waiving the same-device/cross-device runtime guards. The payload uses the shared Android/iOS Companion action schema, but iOS action delivery has not been live-tested and is not claimed as such. See [docs/notifications.md](docs/notifications.md).
 
+## Camera notifications with live and archive links
+
+The [Ufanet camera notification blueprint](blueprints/automation/ufanet_intercom/camera_notification.yaml) sends a Companion notification for a Ufanet camera event. Select the camera or intercom, the phone, and the dashboard view containing that device's card. Receiving these events requires the integration's FCM mode.
+
+Tapping an `online` notification opens LIVE. Tapping `archive` opens the recording before the event time within the same contiguous range. The card reports when that recording is unavailable.
+
+The camera blueprint is experimental. The notification links were checked on a running Home Assistant dashboard. End-to-end phone delivery still needs a live check.
+
 ## Physical keys and passage events
 
 For every intercom advertising key-recording support, the integration creates:
@@ -189,7 +201,9 @@ The FCM listener recognizes `reason=key_add`, refreshes the key inventory immedi
 
 `ufanet_intercom.rename_physical_key` accepts only `key_ref` and a new name. It refreshes inventory before mutation, resolves the ref only inside the selected intercom, and sends the provider edit request once. Controlled live testing confirmed that `/api/v4/key/edit/` really changes the selected key name. Because Ufanet inventory is eventually consistent, the service performs bounded read-only refresh retries and reports success only after the requested name is observed; this automatic verification path was also live-tested successfully. The integration does not automatically retry the state-changing POST.
 
-The **KEYS** tab uses these response services. **Add key** invokes only the same-device Home Assistant enrollment button and shows the observed 60-second countdown. Rename requires explicit confirmation and accepts success only when the backend returns `verified: true`. Clicking a key loads its privacy-safe passage history below the list. No key-delete action exists in the UI. See [docs/api/keys.md](docs/api/keys.md).
+The **KEYS** tab uses these response services. Select **All passages** for the intercom journal or select a key for its history. The journal shows names from the inventory of keys assigned to the intercom. **Add key** calls that device's Home Assistant enrollment button and shows the 60-second countdown. Rename requires explicit confirmation and accepts success only when the backend returns `verified: true`. [Physical-key documentation](docs/api/keys.md)
+
+An administrator can rename an assigned key even if the intercom reports no passage-recording capability.
 
 ## Motion analytics
 
@@ -200,6 +214,28 @@ For cameras that explicitly advertise the live-confirmed `motion_alarm` capabili
 Automatic call-video saving is disabled by default. When enabled, a call is exported asynchronously after the requested post-call interval is present in UCAMS archive. The raw call UUID is hashed before local filename deduplication.
 
 Manual and automatic MP4 exports are stored under Home Assistant Media in `ufanet_intercom/`. The Archive tab lists only exports for the selected camera and supports open/download/delete plus configured retention/size cleanup.
+
+An experimental integration option tries direct UCAMS MP4 for clips of at least 20 seconds after clipping to a contiguous recording range. Shorter clips use HLS and FFmpeg. Both paths use the same media library and retention settings. [Archive export details](docs/api/archive.md#direct-mp4-with-token_d).
+
+## Bills and payments
+
+Open **Bills** in the intercom card to use the account associated with that device. For a separate card, add **Ufanet bills and payments** to a Home Assistant dashboard, or use:
+
+```yaml
+type: custom:ufanet-billing-card
+```
+
+Select **Load** to see contract balances and SmartMoney invoices, including their amounts, dates and payment status. For a separate card with multiple Ufanet integration entries, set `config_entry_id` to the Home Assistant configuration entry ID.
+
+The background check reads invoices on first start and every 24 hours. An unpaid invoice produces one Home Assistant notification per account. The notification clears after a successful check finds all invoices paid. The schedule survives Home Assistant restarts.
+
+Billing information is available to Home Assistant administrators. Use the official Ufanet account for payments, or open the hosted T-Bank checkout when an unpaid invoice already includes a supported link. Home Assistant requests billing data when the card is opened and **Load** or **Refresh** is selected. Payment details and confirmation stay on the payment site. [Ufanet payment options](https://help.ufanet.ru/balance/pay2)
+
+## Ufanet notifications
+
+Open **Notifications** in the intercom card and select **Load** to see notification titles, messages and timestamps from the associated Ufanet account. This journal requires a Home Assistant administrator.
+
+For a separate dashboard card, use `type: custom:ufanet-notifications-card`. With multiple Ufanet integration entries, set `config_entry_id` to the desired Home Assistant entry ID.
 
 ## Security notes
 

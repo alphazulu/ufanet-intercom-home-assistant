@@ -22,6 +22,7 @@ class UfanetGuestInviteStore:
             hass,
             STORAGE_VERSION,
             STORAGE_KEY,
+            private=True,
         )
         self._invites: list[dict[str, Any]] = []
 

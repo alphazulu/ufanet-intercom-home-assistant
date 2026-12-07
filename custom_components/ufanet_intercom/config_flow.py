@@ -23,6 +23,7 @@ from .const import (
     CONF_CALL_SCAN_INTERVAL,
     CONF_CALL_UPDATE_MODE,
     CONF_EXPORT_AUTO_CLEANUP,
+    CONF_EXPORT_DIRECT_MP4,
     CONF_EXPORT_DEFAULT_DURATION,
     CONF_EXPORT_MAX_TOTAL_MB,
     CONF_EXPORT_RETENTION_DAYS,
@@ -189,6 +190,7 @@ OPTIONS_SCHEMA = vol.Schema(
             vol.Range(min=0, max=MAX_EXPORT_TOTAL_MB),
         ),
         vol.Required(CONF_EXPORT_AUTO_CLEANUP): bool,
+        vol.Optional(CONF_EXPORT_DIRECT_MP4, default=False): bool,
     }
 )
 

@@ -151,7 +151,7 @@ event source for automation, not an instantaneous security-alarm transport.
 
 The decompiled Android client maintains a separate point-event list for its archive timebar. Each `EventDataExistTimeSegment` stores an event timestamp, color, and type; the timebar draws that timestamp as a narrow overlay on the recorded-data bar. The player requests analytics for the currently available archive interval and keeps event timestamps separate from recording ranges.
 
-The same client also contains `POST /api/v0/analytics/archive_events/` for an all-analytics archive query. That endpoint is **Observed only**: it has not been live-confirmed by this project and production Home Assistant code does not call it. Archive motion markers instead reuse the already Confirmed `POST /api/v0/analytics/motion_alarm/report/` endpoint with bounded `start`/`end` windows.
+The all-analytics archive endpoint `POST /api/v0/analytics/archive_events/` returned `count` and `results` in live checks on two cameras. Every result in the checked windows had `type=motion_alarm` and the total matched the dedicated motion report. In one window the general report returned all 74 events while the first page of the motion report contained 60. Home Assistant archive markers use the motion report and split incomplete `start`/`end` windows.
 
 The official client uses an 18-second playback-before-event offset when opening an analytics event. The event timestamp itself is not shifted. The Home Assistant archive timeline follows that UI behavior: the point marker stays at the authoritative `date`, while clicking it seeks to approximately 18 seconds before the event when recording is available.
 

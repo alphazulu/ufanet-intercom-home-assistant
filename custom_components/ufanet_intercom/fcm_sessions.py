@@ -6,7 +6,11 @@ import hashlib
 from datetime import datetime, timezone
 from typing import Any
 
+import voluptuous as vol
+
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import config_validation as cv
 
 from .const import CONF_USERNAME, DOMAIN
 from .fcm import _fcm_store, _owned_device_id
@@ -131,6 +135,26 @@ def public_authorized_sessions(
 ) -> list[dict[str, Any]]:
     """Drop all provider IDs from an inventory before returning it to Home Assistant."""
     return [dict(row["public"]) for row in inventory]
+
+
+
+EXPECTED_SESSION_REFS = vol.All(
+    [vol.All(cv.string, vol.Match(r"^[0-9a-f]{24}$"))],
+    vol.Length(min=1),
+    vol.Unique(),
+)
+
+
+def confirmed_session_targets(
+    inventory: list[dict[str, Any]], expected_refs: list[str]
+) -> list[dict[str, Any]]:
+    """Check the confirmed set against fresh inventory before making any writes."""
+    targets = [row for row in inventory if not row["public"]["protected"]]
+    if {row["public"]["session_ref"] for row in targets} != set(expected_refs):
+        raise ServiceValidationError(
+            "The set of eligible Ufanet devices changed; refresh the list and confirm again"
+        )
+    return targets
 
 
 def resolve_authorized_session(

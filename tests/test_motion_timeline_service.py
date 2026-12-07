@@ -159,3 +159,34 @@ async def test_motion_timeline_service_sanitizes_ucams_error(hass) -> None:
 
     assert str(err.value) == "Unable to load motion timeline events"
     assert "PRIVATE-CAMERA" not in str(err.value)
+
+
+async def test_motion_timeline_hides_capability_loader_failure(hass):
+    device, state = _install_runtime(hass)
+    state.last_update_success = False
+    with (
+        patch(
+            "custom_components.ufanet_intercom.services.async_get_motion_capabilities",
+            AsyncMock(side_effect=UfanetResponseError("fixture private field")),
+        ),
+        pytest.raises(HomeAssistantError, match="load motion timeline capabilities") as error,
+    ):
+        await hass.services.async_call(
+            DOMAIN, SERVICE_GET_MOTION_EVENTS, {"device_id": device.id, "date": "2026-01-02"},
+            blocking=True, return_response=True,
+        )
+    assert "fixture private field" not in str(error.value)
+
+
+async def test_motion_timeline_drops_events_outside_the_day(hass):
+    device, _state = _install_runtime(hass)
+    with patch(
+        "custom_components.ufanet_intercom.services.async_get_motion_timeline_events",
+        AsyncMock(return_value=[datetime(2026, 1, 1, 23, 59, tzinfo=timezone.utc)]),
+    ):
+        result = await hass.services.async_call(
+            DOMAIN, SERVICE_GET_MOTION_EVENTS, {"device_id": device.id, "date": "2026-01-02"},
+            blocking=True, return_response=True,
+        )
+    assert result["supported"]
+    assert result["count"] == 0

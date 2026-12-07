@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.33.0
+
+- Added the admin-only **Bills** and **Notifications** tabs and standalone cards. They show account balances, SmartMoney invoices and the Ufanet notification journal. Home Assistant checks for unpaid invoices every 24 hours and opens existing checkout links on the payment provider's site.
+- Added an opt-in Companion blueprint that opens the matching intercom or standalone camera on **LIVE** or at an event in **ARCHIVE**. Camera events use Home Assistant device IDs. Dashboard navigation was checked on Home Assistant. End-to-end Companion delivery of the new blueprint is still experimental.
+- Fixed FCM decryption for messages with multi-parameter encryption headers and start the listener after the camera platforms are ready.
+- Fixed physical-key renaming to report rejected writes even when Ufanet returns HTTP 200. Refresh remains available during a rename, and the card can load passage history across accessible keys.
+- Added optional direct UCAMS MP4 export for clips of at least 20 seconds after trimming to a recording range. The existing HLS and FFmpeg path handles shorter clips and download failures.
+- Tightened account and camera service permissions and removed raw provider IDs from public call, key passage and motion events. Update event filters to use Home Assistant `device_id` or `intercom_ref`. Bulk device revocation and FCM unregister now require `expected_refs` from the last inventory response.
+- Synchronized Lovelace resource versions with the integration. Manually configured resources should use `/ufanet_intercom/ufanet-archive-card.js?v=0.33.0`.
+
 ## 0.32.1
 
 - Replaced direct `zoneinfo.ZoneInfo` construction in asynchronous archive, call-history and motion service handlers with Home Assistant's non-blocking `dt_util.async_get_time_zone` loader. Resolved `tzinfo` objects are passed into synchronous response-formatting helpers, keeping time-zone database I/O off the event loop.

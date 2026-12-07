@@ -5,9 +5,11 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.helpers import device_registry as dr
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.ufanet_intercom.entity import intercom_ref
 from custom_components.ufanet_intercom import (
     _call_event_data,
     async_remove_entry,
@@ -27,6 +29,7 @@ from custom_components.ufanet_intercom.const import (
     CONF_PASSWORD,
     CONF_USERNAME,
     DOMAIN,
+    EVENT_INTERCOM_CALL,
     EVENT_KEY_PASSAGE,
     FCM_FALLBACK_SCAN_INTERVAL_SECONDS,
 )
@@ -64,7 +67,6 @@ def test_call_event_data_keeps_metadata_without_media_urls() -> None:
         "has_archive": True,
         "uuid": "u1",
         "called_at": "2026-08-28T10:00:00+10:00",
-        "camera_number": "CAM",
         "address": "Street",
         "flat": "10",
     }
@@ -103,20 +105,33 @@ async def test_setup_entry_maps_connection_failure_to_not_ready(hass) -> None:
 
 
 @pytest.mark.asyncio
-async def test_setup_entry_builds_runtime_and_optional_archive(hass) -> None:
+@pytest.mark.parametrize("platform_error", [None, RuntimeError("platform failure")])
+@pytest.mark.parametrize("startup", ["without calls", "unregistered call", "registered call"])
+async def test_setup_entry_builds_runtime_and_optional_archive(hass, platform_error, startup) -> None:
     entry = _entry()
     entry.add_to_hass(hass)
+    device = None
+    if startup == "registered call":
+        device = dr.async_get(hass).async_get_or_create(
+            config_entry_id=entry.entry_id, identifiers={(DOMAIN, "7")}, name="Fixture"
+        )
 
     skud = {"id": 7, "cctv_number": "CAM", "custom_name": "Door"}
     api = MagicMock()
     api.async_login = AsyncMock(return_value=None)
+    api.async_get_billing_invoices = AsyncMock(return_value={"results": []})
 
     coordinator = MagicMock()
     coordinator.data = {7: skud}
     coordinator.async_config_entry_first_refresh = AsyncMock(return_value=None)
 
     call_coordinator = MagicMock()
-    call_coordinator.data = None
+    recovery = startup != "without calls"
+    latest_calls = {
+        "OTHER": {"uuid": "fixture-unattached", "camera_number": "OTHER"},
+        "CAM": {"uuid": "fixture-recovery", "camera_number": "CAM"},
+    } if recovery else None
+    call_coordinator.data = latest_calls
     call_coordinator.new_calls = []
     call_coordinator.async_refresh = AsyncMock(return_value=None)
     call_coordinator.async_add_listener.return_value = lambda: None
@@ -132,7 +147,7 @@ async def test_setup_entry_builds_runtime_and_optional_archive(hass) -> None:
     controller.async_initialize = AsyncMock(return_value=None)
 
     auto_manager = MagicMock()
-    auto_manager.enabled = False
+    auto_manager.enabled = recovery
     image_manager = MagicMock()
     image_manager.async_initialize = AsyncMock()
 
@@ -163,9 +178,16 @@ async def test_setup_entry_builds_runtime_and_optional_archive(hass) -> None:
         patch.object(
             hass.config_entries,
             "async_forward_entry_setups",
-            AsyncMock(return_value=None),
+            AsyncMock(return_value=None, side_effect=platform_error),
         ) as forward,
     ):
+        if platform_error is not None:
+            with pytest.raises(RuntimeError, match="platform failure"):
+                await async_setup_entry(hass, entry)
+            await entry._async_process_on_unload(hass)
+            assert entry.entry_id not in hass.data[DOMAIN]
+            image_manager.stop.assert_called_once()
+            return
         assert await async_setup_entry(hass, entry) is True
 
     runtime = hass.data[DOMAIN][entry.entry_id]
@@ -175,7 +197,7 @@ async def test_setup_entry_builds_runtime_and_optional_archive(hass) -> None:
     assert runtime["key_passage_coordinator"] is key_passage_coordinator
     assert runtime["archive_controllers"] == {7: controller}
     assert runtime["image_status_manager"] is image_manager
-    assert call_coordinator.data == {}
+    assert call_coordinator.data == (latest_calls or {})
     assert key_passage_coordinator.data == {}
     key_passage_coordinator.async_initialize.assert_awaited_once_with()
     key_passage_coordinator.async_refresh.assert_awaited_once_with()
@@ -184,9 +206,26 @@ async def test_setup_entry_builds_runtime_and_optional_archive(hass) -> None:
     image_manager.async_initialize.assert_awaited_once()
     forward.assert_awaited_once()
 
+    if device is not None:
+        auto_manager.schedule.assert_called_once_with(latest_calls["CAM"], device.id, recovery=True)
+        auto_manager.schedule.reset_mock()
+    else:
+        auto_manager.schedule.assert_not_called()
+
     events = []
+    calls = []
+    hass.bus.async_listen(EVENT_INTERCOM_CALL, calls.append)
+    call_coordinator.new_calls = [
+        {"uuid": "fixture-live", "camera_number": "CAM"},
+        {"uuid": "fixture-unattached", "camera_number": "OTHER"},
+    ]
+    call_listener = call_coordinator.async_add_listener.call_args.args[0]
+    call_listener()
+    call_listener()
+
     hass.bus.async_listen(EVENT_KEY_PASSAGE, events.append)
     key_passage_coordinator.new_passages = {
+        404: [{"key_name": "Unrelated"}],
         7: [
             {
                 "key_name": "Private key name",
@@ -199,10 +238,18 @@ async def test_setup_entry_builds_runtime_and_optional_archive(hass) -> None:
     passage_listener()
     await hass.async_block_till_done()
 
+    assert [event.data["uuid"] for event in calls] == ["fixture-live", "fixture-unattached"]
+    if device is not None:
+        assert calls[0].data["device_id"] == device.id
+        auto_manager.schedule.assert_called_once()
+    else:
+        assert "device_id" not in calls[0].data
+        auto_manager.schedule.assert_not_called()
     assert len(events) == 1
     assert events[0].data == {
         "type": "passage",
-        "skud_id": 7,
+        **({"device_id": device.id} if device is not None else {}),
+        "intercom_ref": intercom_ref(7, entry.entry_id),
         "device_name": "Door",
         "key_name": "Private key name",
         "occurred_at": "2026-09-01T00:00:00+00:00",
@@ -210,8 +257,9 @@ async def test_setup_entry_builds_runtime_and_optional_archive(hass) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["healthy", "missing", "rollback", "superseded"])
 async def test_fcm_setup_switches_polling_interval_with_transport_health(
-    hass,
+    hass, scenario,
 ) -> None:
     entry = _entry(
         {
@@ -224,6 +272,7 @@ async def test_fcm_setup_switches_polling_interval_with_transport_health(
 
     api = MagicMock()
     api.async_login = AsyncMock()
+    api.async_get_billing_invoices = AsyncMock(return_value={"results": []})
     coordinator = MagicMock()
     coordinator.data = {7: {"id": 7, "custom_name": "Door"}}
     coordinator.async_config_entry_first_refresh = AsyncMock()
@@ -242,13 +291,22 @@ async def test_fcm_setup_switches_polling_interval_with_transport_health(
     auto_manager = MagicMock(enabled=False)
     fcm_manager = MagicMock()
     fcm_manager.async_start = AsyncMock(return_value=False)
+    fcm_manager.async_stop = AsyncMock()
+
+    async def forward_platforms(*_args):
+        fcm_manager.async_start.assert_not_awaited()
+        if scenario == "rollback":
+            raise RuntimeError("fixture forward")
 
     with (
         patch("custom_components.ufanet_intercom.async_get_clientsession"),
         patch("custom_components.ufanet_intercom.UfanetApi", return_value=api),
         patch(
             "custom_components.ufanet_intercom.async_load_firebase_config",
-            AsyncMock(return_value={"project_id": "example"}),
+            AsyncMock(
+                return_value={"project_id": "example"},
+                side_effect=FileNotFoundError("fixture") if scenario == "missing" else None,
+            ),
         ) as load_config,
         patch(
             "custom_components.ufanet_intercom.UfanetCoordinator",
@@ -273,10 +331,29 @@ async def test_fcm_setup_switches_polling_interval_with_transport_health(
         patch.object(
             hass.config_entries,
             "async_forward_entry_setups",
-            AsyncMock(),
+            AsyncMock(side_effect=forward_platforms),
         ) as forward,
     ):
+        if scenario == "rollback":
+            with pytest.raises(RuntimeError, match="fixture forward"):
+                await async_setup_entry(hass, entry)
+            fcm_manager.async_start.assert_not_awaited()
+            await entry._async_process_on_unload(hass)
+            fcm_manager.async_stop.assert_awaited_once()
+            assert entry.entry_id not in hass.data[DOMAIN]
+            return
         assert await async_setup_entry(hass, entry) is True
+        if scenario == "missing":
+            assert hass.data[DOMAIN][entry.entry_id]["fcm_config_error_type"] == "FileNotFoundError"
+            fcm_cls.assert_not_called()
+            return
+        if scenario == "superseded":
+            replacement = {"fixture": True}
+            hass.data[DOMAIN][entry.entry_id] = replacement
+            await entry._async_process_on_unload(hass)
+            assert hass.data[DOMAIN][entry.entry_id] is replacement
+            fcm_manager.async_stop.assert_not_awaited()
+            return
 
     load_config.assert_awaited_once_with(
         hass,
@@ -286,6 +363,8 @@ async def test_fcm_setup_switches_polling_interval_with_transport_health(
     forward.assert_awaited_once()
     fcm_cls.assert_called_once()
     fcm_manager.async_start.assert_awaited_once()
+    camera_callback = fcm_cls.call_args.kwargs["on_camera_push"]
+    camera_callback({"reason": "online", "camera_number": "unknown"})
     health_callback = fcm_cls.call_args.kwargs["on_health_change"]
     health_callback(True)
     call_coordinator.async_set_scan_interval.assert_called_with(

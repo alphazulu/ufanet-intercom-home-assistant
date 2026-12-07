@@ -1,0 +1,65 @@
+blueprint:
+  name: Ufanet camera notification
+  description: Open the selected camera live view or archive recording from a Ufanet FCM notification.
+  domain: automation
+  source_url: >-
+    https://github.com/alphazulu/ufanet-intercom-home-assistant/blob/main/blueprints/automation/ufanet_intercom/camera_notification.yaml
+  author: alphazulu
+  homeassistant:
+    min_version: 2026.8.0
+  input:
+    camera_device:
+      name: Ufanet camera or intercom
+      selector:
+        device:
+          filter:
+            integration: ufanet_intercom
+    notify_device:
+      name: Phone to notify
+      selector:
+        device:
+          filter:
+            integration: mobile_app
+    dashboard_path:
+      name: Dashboard view
+      description: Home Assistant view containing the card for this camera, such as /lovelace/0.
+      default: /lovelace/0
+      selector:
+        text:
+
+variables:
+  selected_camera: !input camera_device
+  dashboard: !input dashboard_path
+  event_data: "{{ trigger.event.data if trigger is defined and trigger.event is defined else dict() }}"
+  target_view: "{{ event_data.view | default('') }}"
+  event_epoch: "{{ event_data.event_epoch | default(0) | int(0) }}"
+  destination: >-
+    {{ dashboard ~ '?ufanet_device=' ~ selected_camera ~ '&ufanet_view=' ~ target_view
+       ~ ('&ufanet_at=' ~ event_epoch if target_view == 'archive' else '') }}
+
+triggers:
+  - trigger: event
+    event_type: ufanet_intercom_camera_notification
+    event_data:
+      device_id: !input camera_device
+
+conditions:
+  - condition: template
+    value_template: >-
+      {{ event_data.device_id | default('') == selected_camera
+         and (target_view == 'live' or (target_view == 'archive' and 0 < event_epoch <= 253402300799))
+         and dashboard | regex_match('^/([a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]*$') }}
+
+actions:
+  - domain: mobile_app
+    type: notify
+    device_id: !input notify_device
+    title: "{{ device_name(selected_camera) | default('Ufanet', true) }}"
+    message: "{{ 'Открыть запись события' if target_view == 'archive' else 'Открыть прямой эфир' }}"
+    data:
+      tag: "{{ 'ufanet_camera_' ~ selected_camera ~ '_' ~ target_view ~ '_' ~ event_epoch }}"
+      group: ufanet_camera_notifications
+      url: "{{ destination }}"
+      clickAction: "{{ destination }}"
+
+mode: queued

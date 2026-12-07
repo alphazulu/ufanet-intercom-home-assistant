@@ -196,3 +196,36 @@ def test_cancel_all_cancels_pending_tasks() -> None:
     task1.cancel.assert_called_once()
     task2.cancel.assert_called_once()
     assert manager._tasks == {}  # noqa: SLF001
+
+
+async def test_recent_call_waits_until_archive_is_available(monkeypatch):
+    manager, hass = _manager()
+    sleeper = AsyncMock()
+    monkeypatch.setattr("custom_components.ufanet_intercom.auto_export.asyncio.sleep", sleeper)
+    hass.services.async_call.return_value = {"filename": "opaque.mp4", "existing": True}
+    await manager._async_export(_call(seconds_ago=1), "fixture-device", "fixture")
+    sleeper.assert_awaited_once()
+    assert sleeper.await_args.args[0] > 0
+    assert manager.status()["last_filename"] == "opaque.mp4"
+    assert manager.status()["last_result_existing"] is True
+
+
+async def test_invalid_export_timestamp_skips_scheduled_job():
+    manager, hass = _manager()
+    await manager._async_export({"uuid": "fixture", "called_at": "bad date"}, "device", "fixture")
+    assert manager.status()["skipped_count"] == 1
+    hass.services.async_call.assert_not_awaited()
+
+
+def test_recent_recovery_call_is_eligible_for_scheduling():
+    manager, hass = _manager()
+    pending = []
+
+    def queue(coro, _name):
+        pending.append(coro)
+        return MagicMock()
+
+    hass.async_create_task.side_effect = queue
+    assert manager.schedule(_call(seconds_ago=1), "fixture", recovery=True)
+    for coro in pending:
+        coro.close()

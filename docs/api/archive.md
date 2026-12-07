@@ -56,7 +56,15 @@ https://<MEDIA_SERVER>/<CAMERA_NUMBER>/archive-<START_UNIX>-<DURATION>.mp4?token
 
 The tested server returned **HTTP 403**.
 
-Do not document or implement this URL as a generally working archive-download endpoint unless new tests prove otherwise.
+The rejection applies to the playback token `token_r`. The Android client uses a separate token for downloading a file.
+
+## Direct MP4 with `token_d`
+
+**Status: Confirmed on the tested intercom and standalone camera; opt-in in the integration.**
+
+The Android client requests `number` and `token_d` from `cameras/this/`. The request binds the token to the camera, Unix start time and duration in seconds through `token_d_start` and `token_d_duration`. The media server returns an MP4 for that interval. Android's download dialog enters durations in minutes and sets the start to the minute. Live checks accepted 20 and 60 seconds, and accepted a 60-second clip with an unaligned start. Both tested cameras rejected 19-second download-token requests. The integration uses HLS and FFmpeg for clips shorter than 20 seconds, measured after clipping to a contiguous recording range.
+
+Enable **Try direct UCAMS MP4 export (experimental)** in the integration options to try this for manual and automatic exports. The integration first clips the request to a contiguous recording range. It keeps the download token in memory and commits the MP4 to Home Assistant Media only after the transfer and basic container validation complete. Provider rejection, an incomplete file or an invalid MP4 falls back to HLS and FFmpeg. Successful new exports report `export_method` as `direct` or `ffmpeg`.
 
 ## Working MP4 export strategy
 

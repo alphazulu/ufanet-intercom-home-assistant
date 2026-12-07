@@ -32,6 +32,10 @@ Headless FCM transport и путь `reason=sip` имеют статус **Confir
 
 Компонент намеренно не разбирает и не хранит APK. Извлечение остаётся отдельным проверяемым локальным шагом и не добавляет в Home Assistant Android resource parsers и поверхность загрузки APK.
 
+Для совместимости с `firebase-messaging` 0.4.5 компонент извлекает `dh` из `Crypto-Key` и `salt` из `Encryption`, затем добавляет недостающие символы заполнения Base64URL. Пакеты с повреждёнными заголовками или шифротекстом пропускаются, сохраняя соединение для следующих уведомлений.
+
+Push `reason=online` и `reason=archive` могут создать событие Home Assistant `ufanet_intercom_camera_notification`. Компонент сопоставляет номер камеры только с доступными устройствами данной записи интеграции. Событие содержит HA `device_id`, режим `view` и `event_epoch` в секундах. Ссылка Companion формируется из пути панели в настройках blueprint.
+
 ## Firebase client configuration
 
 Для receiver нужны значения, присутствующие в packaged resources официального Android-клиента:
@@ -227,7 +231,7 @@ unregister_other_fcm_registrations
 
 Обычные authorization services используют `logout_device`. Advanced FCM services используют `DELETE /api/v0/fcm/` и явно предупреждают, что проверенная refresh-авторизация target инвалидируется, хотя `logout_device` не вызывается.
 
-Публичные строки используют opaque `authorization_ref` или `fcm_ref`. Raw provider `device_id` и FCM token никогда не возвращаются. Доказанно принадлежащие Home Assistant registrations защищены по private local state; при невозможности проверить ownership destructive-действия fail closed. Массовые операции требуют точного expected count из текущего snapshot и отменяются при изменении inventory.
+Публичные строки используют opaque `authorization_ref` или `fcm_ref`. Raw provider `device_id` и FCM token никогда не возвращаются. Доказанно принадлежащие Home Assistant registrations защищены по private local state; при невозможности проверить ownership destructive-действия fail closed. Массовые операции требуют точного списка ссылок `expected_refs` из последнего ответа inventory и отменяются при изменении inventory.
 
 Исторические сервисы:
 

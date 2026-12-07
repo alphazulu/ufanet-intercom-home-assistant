@@ -240,3 +240,19 @@ async def test_private_camera_coordinator_translates_errors_and_summarizes(hass)
     ):
         with pytest.raises(UpdateFailed, match="inventory update failed"):
             await coordinator._async_update_data()
+
+
+def test_private_camera_inventory_preserves_missing_analytics_and_numeric_metadata():
+    parsed, _next = parse_private_camera_page({
+        "page": {"next": None}, "results": [
+            {"number": "fixture", "streams_count": 1, "permission": 10, "tariff": {"dvr_hours": 24}},
+            {"number": "bad-metadata", "streams_count": -1, "permission": True, "tariff": {"dvr_hours": "24"}},
+        ],
+    })
+    assert parsed[0]["analytics"] == ()
+    assert parsed[0]["streams_count"] == 1
+    assert parsed[0]["permission"] == 10
+    assert parsed[0]["dvr_hours"] == 24
+    assert parsed[1]["streams_count"] is None
+    assert parsed[1]["permission"] is None
+    assert parsed[1]["dvr_hours"] is None

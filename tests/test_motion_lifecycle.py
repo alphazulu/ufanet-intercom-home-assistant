@@ -5,8 +5,10 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.helpers import device_registry as dr
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.ufanet_intercom.entity import intercom_ref
 from custom_components.ufanet_intercom import async_setup_entry
 from custom_components.ufanet_intercom.const import (
     CONF_PASSWORD,
@@ -26,13 +28,18 @@ def _entry() -> MockConfigEntry:
 
 
 @pytest.mark.asyncio
-async def test_motion_coordinator_publishes_only_sanitized_bus_event(hass) -> None:
+@pytest.mark.parametrize("registered", [False, True])
+async def test_motion_coordinator_publishes_only_sanitized_bus_event(hass, registered) -> None:
     entry = _entry()
     entry.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, "7")}, name="Fixture",
+    ) if registered else None
     skud = {"id": 7, "cctv_number": "PRIVATE-CAMERA", "custom_name": "Door"}
 
     api = MagicMock()
     api.async_login = AsyncMock()
+    api.async_get_billing_invoices = AsyncMock(return_value={"results": []})
 
     coordinator = MagicMock()
     coordinator.data = {7: skud}
@@ -52,7 +59,7 @@ async def test_motion_coordinator_publishes_only_sanitized_bus_event(hass) -> No
     key_passage_coordinator.async_add_listener.return_value = lambda: None
 
     analytics_coordinator = MagicMock()
-    analytics_coordinator.data = {7: {"supported": True}}
+    analytics_coordinator.data = None
     analytics_coordinator.new_events = {}
     analytics_coordinator.async_initialize = AsyncMock()
     analytics_coordinator.async_refresh = AsyncMock()
@@ -103,6 +110,7 @@ async def test_motion_coordinator_publishes_only_sanitized_bus_event(hass) -> No
     events = []
     hass.bus.async_listen(EVENT_MOTION_ANALYTICS, events.append)
     analytics_coordinator.new_events = {
+        404: [{"occurred_at": "fixture orphan"}],
         7: [
             {
                 "occurred_at": "2026-09-02T10:00:34.793780+00:00",
@@ -119,7 +127,8 @@ async def test_motion_coordinator_publishes_only_sanitized_bus_event(hass) -> No
     assert len(events) == 1
     assert events[0].data == {
         "type": "motion",
-        "skud_id": 7,
+        **({"device_id": device.id} if device is not None else {}),
+        "intercom_ref": intercom_ref(7, entry.entry_id),
         "device_name": "Door",
         "occurred_at": "2026-09-02T10:00:34.793780+00:00",
     }

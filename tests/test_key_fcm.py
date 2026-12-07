@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -209,3 +210,36 @@ async def test_unrelated_push_does_not_emit_key_enrollment_event(hass) -> None:
     assert events == []
     assert manager.status()["received_key_add_push_count"] == 0
     assert manager.status()["last_key_add_result"] is None
+
+
+async def test_key_enrollment_shutdown_cancels_pending_inventory_refresh(hass, monkeypatch):
+    entry = _entry()
+    manager = _manager(hass, entry)
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def refresh():
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    hass.data[DOMAIN] = {
+        entry.entry_id: {
+            "key_passage_coordinator": SimpleNamespace(async_request_refresh=refresh),
+        }
+    }
+    stop = AsyncMock()
+    monkeypatch.setattr("custom_components.ufanet_intercom.fcm.UfanetFcmManager.async_stop", stop)
+    manager._handle_push(
+        {"data": {"reason": "key_add", "key_status": False, "key_id": "7"}},
+        "fixture-id", None,
+    )
+    await asyncio.wait_for(started.wait(), 1)
+    await manager.async_stop()
+    assert cancelled.is_set()
+    assert not manager._key_add_tasks
+    assert manager.last_key_add_result == "error"
+    await manager.async_stop()
+    assert stop.await_count == 2

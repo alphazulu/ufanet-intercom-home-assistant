@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.ufanet_intercom.entity import intercom_ref
 from custom_components.ufanet_intercom.const import (
     CALL_UPDATE_MODE_FCM,
     CONF_CALL_UPDATE_MODE,
@@ -74,7 +75,8 @@ def test_safe_skud_removes_address_and_raw_camera_identifier() -> None:
     safe = _safe_skud(_skud())
     serialized = json.dumps(safe, ensure_ascii=False)
 
-    assert safe["skud_id"] == 7
+    assert safe["intercom_ref"] == intercom_ref(7)
+    assert "skud_id" not in safe
     assert safe["relay_count"] == 1
     assert safe["has_camera"] is True
     assert safe["camera_reference"] != "CAMERA-SECRET-123"
@@ -356,3 +358,67 @@ async def test_device_diagnostics_reports_missing_runtime_or_device(hass) -> Non
     result = await async_get_device_diagnostics(hass, entry, device)
     assert result["loaded"] is True
     assert result["device_found_in_coordinator"] is False
+
+
+async def test_unloaded_entry_still_redacts_credentials(hass):
+    entry = MockConfigEntry(domain=DOMAIN, title="Not loaded", data={CONF_USERNAME: "DO-NOT-INCLUDE"})
+    summary = await async_get_config_entry_diagnostics(hass, entry)
+    assert "DO-NOT-INCLUDE" not in repr(summary)
+    assert summary["intercoms"] == []
+    assert summary["last_call_image"]["configured"] is False
+    assert summary["api_auth"] is None
+
+
+async def test_device_diagnostics_prefers_capabilities_and_ignores_invalid_identifiers(hass):
+    entry = MockConfigEntry(domain=DOMAIN, title="Fixture", data={})
+    fcm = SimpleNamespace(status=MagicMock(return_value={"configured": True}))
+    key_coordinator = SimpleNamespace(
+        data={7: {"key_count": 0}}, supports_skud=lambda value: value == 7,
+        capability_known=True,
+    )
+    analytics = SimpleNamespace(data={7: {"last_event_at": "2026-01-01T00:00:00Z"}})
+    hass.data[DOMAIN] = {
+        entry.entry_id: {
+            "coordinator": SimpleNamespace(data={7: {"id": 7}}),
+            "key_passage_coordinator": key_coordinator,
+            "analytics_coordinator": analytics,
+            "fcm_manager": fcm,
+        }
+    }
+    device = SimpleNamespace(identifiers=[("other", "1"), (DOMAIN, "not-numeric"), (DOMAIN, "7")])
+    summary = await async_get_device_diagnostics(hass, entry, device)
+    assert summary["last_call_image"]["configured"] is False
+    assert summary["exports"] == {"count": 0, "total_bytes": 0}
+    assert summary["key_passages"]["supported"] is True
+    assert summary["key_passages"]["capability_known"] is True
+    assert summary["motion_analytics"]["event_history_present"] is True
+    assert summary["call_updates"]["fcm"] == {"configured": True}
+
+
+def test_export_stats_marks_read_failure_without_reporting_path(hass, tmp_path, monkeypatch):
+    hass.config.media_dirs = {"local": str(tmp_path)}
+    folder = tmp_path / "ufanet_intercom"
+    folder.mkdir()
+    original = Path.iterdir
+
+    def inaccessible(path):
+        if path == folder:
+            raise OSError("fixture private path")
+        return original(path)
+
+    monkeypatch.setattr(Path, "iterdir", inaccessible)
+    assert _export_stats(hass, "fixture") == {"count": None, "total_bytes": None, "read_error": True}
+
+
+async def test_device_without_loaded_coordinator_or_key_snapshot_reports_unavailable(hass):
+    entry = MockConfigEntry(domain=DOMAIN, title="Fixture", data={})
+    device = SimpleNamespace(identifiers={(DOMAIN, "7")})
+    runtime = {}
+    hass.data[DOMAIN] = {entry.entry_id: runtime}
+    first = await async_get_device_diagnostics(hass, entry, device)
+    assert first["device_found_in_coordinator"] is False
+    runtime["coordinator"] = SimpleNamespace(data={7: {"id": 7}})
+    runtime["key_passage_coordinator"] = SimpleNamespace(data=None)
+    second = await async_get_device_diagnostics(hass, entry, device)
+    assert second["key_passages"]["supported"] is False
+    assert second["key_passages"]["registered_key_count"] == 0

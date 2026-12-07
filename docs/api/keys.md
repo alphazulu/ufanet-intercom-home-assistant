@@ -178,6 +178,10 @@ Safety and verification flow:
 
 Live testing showed that the first immediate read-back can still contain the previous name while a later refresh returns the new name. The automatic retry-based verification path was then exercised successfully without requiring a manual refresh. The implementation never retries the state-changing POST automatically.
 
+Android 4.0.14 and 4.4.0 use the same path, `key_id`, `name` and JWT for renaming. Both treat the successful HTTP status as success. For a checked shared intercom, the provider returned HTTP 200 with `status: ok` and a `detail` saying the operation was unavailable and the app needed updating. Inventory kept returning the old name across sessions. The component shows the refusal and the list can be refreshed while a rename is pending.
+
+Android 4.4.0 reads account capabilities from `GET /api/v5/skud/features/`. The main menu displays key management when `keys` is present, and the management screen selects intercoms with `has_key_recording_support=true`. The checked shared account omitted the account feature and had no eligible intercom. Existing key inventory and passage history remained accessible.
+
 The internal provider ID is never accepted or returned by the service. If the POST may have changed remote state but verification cannot be completed within the bounded read-only retries, Home Assistant reports an indeterminate result instead of falsely claiming success. Provider-specific failure semantics for invalid/stale IDs, duplicate names, or server-side length limits are still not claimed without direct evidence.
 
 ## Lovelace KEYS tab
@@ -231,6 +235,8 @@ passages:
 ```
 
 The live API confirmed that `filters.key=<external_id>` returns the passages associated with the selected physical key. The frontend path was also exercised end to end: selecting the real key rendered its passage times below the key list, and subsequent history updates continued to correlate to that same key.
+
+**All passages** calls the same service with no `key_ref`. The component sends an unfiltered request and retains entries for keys assigned to the selected intercom. It returns `occurred_at` and the user-facing `name` from the key inventory for each retained entry. The live provider returned the combined journal and the history of both assigned keys for a shared intercom reporting `has_key_recording_support=false`. Enrollment capability is checked separately.
 
 ## Passage-history wire contract
 

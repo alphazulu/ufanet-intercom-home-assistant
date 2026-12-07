@@ -1,7 +1,7 @@
 """Constants for the Ufanet Intercom integration."""
 
 DOMAIN = "ufanet_intercom"
-INTEGRATION_VERSION = "0.32.1"
+INTEGRATION_VERSION = "0.33.0"
 
 UFANET_BASE_URL = "https://dom.ufanet.ru"
 UCAMS_BASE_URL = "https://cloud.ucams.ru"
@@ -24,6 +24,7 @@ CONF_EXPORT_DEFAULT_DURATION = "export_default_duration_seconds"
 CONF_EXPORT_RETENTION_DAYS = "export_retention_days"
 CONF_EXPORT_MAX_TOTAL_MB = "export_max_total_mb"
 CONF_EXPORT_AUTO_CLEANUP = "export_auto_cleanup"
+CONF_EXPORT_DIRECT_MP4 = "export_direct_mp4"
 
 DEFAULT_SCAN_INTERVAL_SECONDS = 300
 CALL_SCAN_INTERVAL_SECONDS = 10
@@ -36,6 +37,7 @@ DEFAULT_FCM_CONFIG_PATH = "ufanet_intercom/firebase_config.json"
 FCM_FALLBACK_SCAN_INTERVAL_SECONDS = 300
 
 EVENT_INTERCOM_CALL = "ufanet_intercom_call"
+EVENT_CAMERA_NOTIFICATION = "ufanet_intercom_camera_notification"
 EVENT_KEY_PASSAGE = "ufanet_intercom_key_passage"
 EVENT_MOTION_ANALYTICS = "ufanet_intercom_motion"
 TRIGGER_INCOMING_CALL = "incoming_call"

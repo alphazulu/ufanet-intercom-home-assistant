@@ -9,7 +9,7 @@
 > только администратору Home Assistant. Обычный пользователь Home Assistant не
 > может получить гостевые URL и токены через эти сервисы.
 
-> Кандидат v0.32.1 не меняет provider contracts или их evidence status. Он
+> Релиз v0.32.1 не меняет provider contracts или их evidence status. Он
 > усиливает границу Home Assistant: все публичные guest/shared-access сервисы
 > теперь доступны только администратору.
 

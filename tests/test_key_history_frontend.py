@@ -21,7 +21,8 @@ def test_key_history_frontend_selects_key_and_loads_lower_panel() -> None:
     assert "physical-key-history-section" in source
     assert "История проходов" in source
     assert "_selectPhysicalKeyForHistory" in source
-    assert 'key_ref: selected.key_ref' in source
+    assert "if (selected.key_ref) request.key_ref = selected.key_ref" in source
+    assert "all-physical-key-passages" in source
     assert 'typeof item.occurred_at === "string"' in source
     assert "Показать ещё" in source
 

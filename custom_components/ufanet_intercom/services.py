@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlparse
 
 import voluptuous as vol
 
+from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.const import ATTR_DEVICE_ID
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -21,10 +22,13 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.util import dt as dt_util
 
+from .media_process import async_communicate
+
 from .analytics import (
     async_get_motion_capabilities,
     async_get_motion_timeline_events,
 )
+from .archive_download import async_try_direct_mp4
 from .api import (
     UfanetApi,
     UfanetApiError,
@@ -33,6 +37,8 @@ from .api import (
     normalize_call_preview_url,
 )
 from .fcm_sessions import (
+    EXPECTED_SESSION_REFS,
+    confirmed_session_targets,
     FcmSessionProtectionError,
     async_owned_fcm_device_ids_for_account,
     build_authorized_session_inventory,
@@ -40,6 +46,7 @@ from .fcm_sessions import (
     resolve_authorized_session,
 )
 from .guest_store import UfanetGuestInviteStore
+from .service_permissions import register_device_service
 from .const import (
     DEFAULT_ARCHIVE_DURATION_SECONDS,
     DEFAULT_ARCHIVE_STEP_SECONDS,
@@ -55,6 +62,7 @@ from .const import (
     CONF_CALL_UPDATE_MODE,
     CONF_USERNAME,
     CONF_EXPORT_AUTO_CLEANUP,
+    CONF_EXPORT_DIRECT_MP4,
     CONF_EXPORT_DEFAULT_DURATION,
     CONF_EXPORT_MAX_TOTAL_MB,
     CONF_EXPORT_RETENTION_DAYS,
@@ -115,7 +123,7 @@ REVOKE_FCM_SESSION_SCHEMA = vol.Schema(
 REVOKE_OTHER_FCM_SESSIONS_SCHEMA = vol.Schema(
     {
         vol.Required(ATTR_DEVICE_ID): cv.string,
-        vol.Required("expected_count"): vol.All(vol.Coerce(int), vol.Range(min=1)),
+        vol.Required("expected_refs"): EXPECTED_SESSION_REFS,
         vol.Required("confirm"): vol.In([True]),
     }
 )
@@ -252,7 +260,10 @@ REVOKE_TEMPORARY_GUEST_LINK_SCHEMA = vol.Schema(
 
 async def _async_resolve_time_zone(timezone_name: str) -> tuple[str, tzinfo]:
     """Resolve a provider time zone without blocking the event loop."""
-    zone = await dt_util.async_get_time_zone(timezone_name)
+    try:
+        zone = await dt_util.async_get_time_zone(timezone_name)
+    except ValueError:
+        zone = None
     if zone is not None:
         return timezone_name, zone
 
@@ -338,14 +349,9 @@ def async_setup_services(
         }
 
     async def async_revoke_other_fcm_sessions(call: ServiceCall) -> ServiceResponse:
-        """Revoke a fresh snapshot of all non-HA sessions after count confirmation."""
+        """Revoke a fresh snapshot of all non-HA sessions after confirming its exact membership."""
         api, entry, inventory = await _async_fcm_inventory(call)
-        targets = [row for row in inventory if not row["public"]["protected"]]
-        expected_count = int(call.data["expected_count"])
-        if len(targets) != expected_count:
-            raise ServiceValidationError(
-                "Revocable FCM session count changed; refresh the list and confirm again"
-            )
+        targets = confirmed_session_targets(inventory, call.data["expected_refs"])
 
         target_ids = {row["device_id"] for row in targets}
         revoked_count = 0
@@ -397,12 +403,11 @@ def async_setup_services(
 
     async def async_get_settings(call: ServiceCall) -> ServiceResponse:
         """Return effective ConfigEntry options for the selected Ufanet device."""
-        runtime, skud = _resolve_device_runtime(hass, call.data[ATTR_DEVICE_ID])
+        runtime, _skud = _resolve_device_runtime(hass, call.data[ATTR_DEVICE_ID])
         options = runtime.get("options") or {}
         fcm_manager = runtime.get("fcm_manager")
         return {
             "device_id": call.data[ATTR_DEVICE_ID],
-            "skud_id": int(skud["id"]),
             "skud_scan_interval_seconds": int(
                 options.get(CONF_SKUD_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL_SECONDS)
             ),
@@ -489,17 +494,11 @@ def async_setup_services(
             server = camera.get("server")
             tariff = camera.get("tariff")
             camera_state = {
-                "number": camera_number,
                 "timezone": camera.get("timezone"),
                 "is_llhls_enabled": camera.get("is_llhls_enabled"),
                 "streams_count": camera.get("streams_count"),
                 "server_vendor": (
                     server.get("vendor_name")
-                    if isinstance(server, dict)
-                    else None
-                ),
-                "server_domain": (
-                    server.get("domain")
                     if isinstance(server, dict)
                     else None
                 ),
@@ -519,7 +518,7 @@ def async_setup_services(
         items = await hass.async_add_executor_job(
             _list_export_files_sync,
             export_dir,
-            _camera_export_prefix(camera_number),
+            _intercom_export_prefixes(camera_number),
             media_key,
         )
 
@@ -622,7 +621,7 @@ def async_setup_services(
             ),
             "archive": controller_state,
             "auto_save": (
-                auto_manager.status(include_details=True)
+                auto_manager.status(include_details=False)
                 if auto_manager is not None
                 else {
                     "enabled": bool(
@@ -740,7 +739,7 @@ def async_setup_services(
                             "local_date": local.date().isoformat(),
                             "local_time": local.strftime("%H:%M:%S"),
                             "second_of_day": second_of_day,
-                            "camera_number": camera_number,
+
                             "address": raw.get("address"),
                             "porch": raw.get("porch"),
                             "flat": raw.get("flat"),
@@ -763,8 +762,6 @@ def async_setup_services(
         matching.sort(key=lambda item: int(item["timestamp"]))
         return {
             "device_id": call.data[ATTR_DEVICE_ID],
-            "skud_id": int(skud["id"]),
-            "camera_number": camera_number,
             "timezone": timezone_name,
             "date": requested_date.isoformat(),
             "count": len(matching),
@@ -811,7 +808,6 @@ def async_setup_services(
 
         base_response: dict[str, Any] = {
             "device_id": call.data[ATTR_DEVICE_ID],
-            "skud_id": skud_id,
             "timezone": timezone_name,
             "date": requested_date.isoformat(),
             "supported": supported,
@@ -901,7 +897,6 @@ def async_setup_services(
 
         return {
             "device_id": call.data[ATTR_DEVICE_ID],
-            "skud_id": int(skud["id"]),
             "called_at": latest.get("called_at"),
             "url": preview_url,
             "https_upgraded": https_upgraded,
@@ -928,7 +923,7 @@ def async_setup_services(
             link = item.get("link")
             temporary_links.append(
                 {
-                    "skud_id": item_skud_id,
+
                     "time_end": item.get("time_end"),
                     "link": link,
                     "token": _temporary_link_token(link),
@@ -958,9 +953,8 @@ def async_setup_services(
 
         return {
             "device_id": call.data[ATTR_DEVICE_ID],
-            "skud_id": skud_id,
             "generated_count": len(generated_invites),
-            "generated_invites": generated_invites,
+            "generated_invites": [_public_guest_invite(invite) for invite in generated_invites],
             "temporary_count": len(temporary_links),
             "temporary_links": temporary_links,
             "shared_count": len(normalized_users),
@@ -1002,16 +996,12 @@ def async_setup_services(
         if matched is None:
             # The POST itself is authoritative for the URL, but normally the
             # freshly created item is immediately visible in the GET list.
-            matched = {
-                "skud_id": skud_id,
-                "link": created_link,
-            }
+            matched = {"link": created_link}
 
         link = matched.get("link")
         token = _temporary_link_token(link)
         return {
             "device_id": call.data[ATTR_DEVICE_ID],
-            "skud_id": skud_id,
             "duration_minutes": duration_minutes,
             "time_end": matched.get("time_end"),
             "link": link,
@@ -1084,7 +1074,6 @@ def async_setup_services(
 
         return {
             "device_id": call.data[ATTR_DEVICE_ID],
-            "skud_id": skud_id,
             "token": requested_token,
             "link": matched.get("link"),
             "time_end": matched.get("time_end"),
@@ -1112,7 +1101,6 @@ def async_setup_services(
 
         return {
             "device_id": call.data[ATTR_DEVICE_ID],
-            "skud_id": skud_id,
             "url": result["url"],
             "access_id": result.get("access_id"),
             "invite_id": stored_invite["id"],
@@ -1135,7 +1123,6 @@ def async_setup_services(
 
         return {
             "device_id": call.data[ATTR_DEVICE_ID],
-            "skud_id": skud_id,
             "invite_id": call.data["invite_id"],
             "removed": True,
             "revoked_on_server": False,
@@ -1194,7 +1181,6 @@ def async_setup_services(
 
         return {
             "device_id": call.data[ATTR_DEVICE_ID],
-            "skud_id": skud_id,
             "access_id": requested_access_id,
             "username": matched.get("username"),
             "name": matched.get("name"),
@@ -1207,16 +1193,10 @@ def async_setup_services(
     async def async_get_download_url(
         call: ServiceCall,
     ) -> ServiceResponse:
-        """Export a recorded archive interval to a local MP4 file with ffmpeg.
+        """Export a validated clip to Home Assistant Media.
 
-        UCAMS does not allow arbitrary archive-<start>-<duration>.mp4 URLs with
-        the normal archive token (HTTP 403 was live-confirmed). The reliable
-        path is therefore:
-
-          validated UCAMS HLS -> ffmpeg stream copy -> Home Assistant media dir
-
-        The output remains a local persistent file and is exposed through the
-        authenticated Home Assistant Media Source integration.
+        The direct path requests a token scoped to the validated interval.
+        HLS and FFmpeg remain the default and the fallback.
         """
         runtime, skud = _resolve_device_runtime(hass, call.data[ATTR_DEVICE_ID])
         api: UfanetApi = runtime["api"]
@@ -1273,15 +1253,11 @@ def async_setup_services(
             tz=timezone.utc,
         ).astimezone(local_zone)
 
-        safe_camera = "".join(
-            ch if ch.isalnum() or ch in ("-", "_") else "_"
-            for ch in camera_number
-        )
         filename_suffix = (
             f"_call_{event_ref}" if export_source == "call" and event_ref else ""
         )
         filename = (
-            f"ufanet_{safe_camera}_"
+            f"{_intercom_export_prefixes(camera_number)[0]}"
             f"{local_start.strftime('%Y-%m-%d_%H-%M-%S')}_"
             f"{int(archive['duration'])}s{filename_suffix}.mp4"
         )
@@ -1290,7 +1266,7 @@ def async_setup_services(
             existing = await hass.async_add_executor_job(
                 _find_existing_call_export_sync,
                 export_dir,
-                _camera_export_prefix(camera_number),
+                _intercom_export_prefixes(camera_number),
                 event_ref,
             )
             if existing is not None:
@@ -1298,8 +1274,6 @@ def async_setup_services(
                 relative_path = f"ufanet_intercom/{existing_path.name}"
                 return {
                     "device_id": call.data[ATTR_DEVICE_ID],
-                    "skud_id": int(skud["id"]),
-                    "camera_number": camera_number,
                     "timezone": timezone_name,
                     "start": start.isoformat(),
                     "start_utc": datetime.fromtimestamp(
@@ -1336,110 +1310,109 @@ def async_setup_services(
                 }
 
         output_path = export_dir / filename
-        temporary_path = export_dir / f".{filename}.part.mp4"
-
-        # Do not leave a stale partial file from a previous failed export.
-        await hass.async_add_executor_job(
-            _unlink_if_exists_sync,
-            temporary_path,
+        direct = bool(options.get(CONF_EXPORT_DIRECT_MP4)) and await async_try_direct_mp4(
+            hass, api, camera_number, archive, output_path
         )
+        if not direct:
+            temporary_path = export_dir / f".{filename}.part.mp4"
 
-        ffmpeg_binary = "ffmpeg"
-        command = (
-            ffmpeg_binary,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-i",
-            str(archive["url"]),
-            "-t",
-            str(int(archive["duration"])),
-            "-map",
-            "0:v:0?",
-            "-map",
-            "0:a:0?",
-            "-c",
-            "copy",
-            "-movflags",
-            "+faststart",
-            "-avoid_negative_ts",
-            "make_zero",
-            str(temporary_path),
-        )
-
-        process: asyncio.subprocess.Process | None = None
-        try:
-            process = await asyncio.create_subprocess_exec(
-                *command,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-
-            # HLS segments normally download substantially faster than real
-            # time, but allow a generous window for slower HA hardware/network.
-            timeout_seconds = max(
-                90,
-                min(900, int(archive["duration"]) * 2 + 60),
-            )
-
-            try:
-                _stdout, _stderr = await asyncio.wait_for(
-                    process.communicate(),
-                    timeout=timeout_seconds,
-                )
-            except TimeoutError as err:
-                process.kill()
-                await process.communicate()
-                raise HomeAssistantError(
-                    f"ffmpeg archive export timed out after {timeout_seconds} seconds"
-                ) from err
-
-            if process.returncode != 0:
-                raise HomeAssistantError(
-                    "ffmpeg could not export the Ufanet archive; "
-                    "see the Home Assistant host diagnostics"
-                )
-
-            file_size = await hass.async_add_executor_job(
-                _file_size_if_exists_sync,
+            # Do not leave a stale partial file from a previous failed export.
+            await hass.async_add_executor_job(
+                _unlink_if_exists_sync,
                 temporary_path,
             )
-            if file_size is None:
-                raise HomeAssistantError(
-                    "ffmpeg completed without creating an MP4 file"
-                )
 
-            if file_size <= 0:
-                raise HomeAssistantError(
-                    "ffmpeg created an empty MP4 file"
-                )
-
-            await hass.async_add_executor_job(
-                temporary_path.replace,
-                output_path,
+            ffmpeg_binary = "ffmpeg"
+            command = (
+                ffmpeg_binary,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-i",
+                str(archive["url"]),
+                "-t",
+                str(int(archive["duration"])),
+                "-map",
+                "0:v:0?",
+                "-map",
+                "0:a:0?",
+                "-c",
+                "copy",
+                "-movflags",
+                "+faststart",
+                "-avoid_negative_ts",
+                "make_zero",
+                str(temporary_path),
             )
 
-        except FileNotFoundError as err:
-            raise ServiceValidationError(
-                "ffmpeg executable was not found. Home Assistant OS and "
-                "Home Assistant Container include ffmpeg; Core/venv installs "
-                "must install ffmpeg separately."
-            ) from err
-        finally:
+            process: asyncio.subprocess.Process | None = None
             try:
-                await hass.async_add_executor_job(
-                    _unlink_if_exists_sync,
+                process = await asyncio.create_subprocess_exec(
+                    *command,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+
+                # HLS segments normally download substantially faster than real
+                # time, but allow a generous window for slower HA hardware/network.
+                timeout_seconds = max(
+                    90,
+                    min(900, int(archive["duration"]) * 2 + 60),
+                )
+
+                try:
+                    _stdout, _stderr = await async_communicate(process, timeout_seconds)
+                except TimeoutError as err:
+                    raise HomeAssistantError(
+                        f"ffmpeg archive export timed out after {timeout_seconds} seconds"
+                    ) from err
+
+                if process.returncode != 0:
+                    raise HomeAssistantError(
+                        "ffmpeg could not export the Ufanet archive; "
+                        "see the Home Assistant host diagnostics"
+                    )
+
+                file_size = await hass.async_add_executor_job(
+                    _file_size_if_exists_sync,
                     temporary_path,
                 )
-            except OSError:
-                pass
+                if file_size is None:
+                    raise HomeAssistantError(
+                        "ffmpeg completed without creating an MP4 file"
+                    )
+
+                if file_size <= 0:
+                    raise HomeAssistantError(
+                        "ffmpeg created an empty MP4 file"
+                    )
+
+                await hass.async_add_executor_job(
+                    temporary_path.replace,
+                    output_path,
+                )
+
+            except FileNotFoundError as err:
+                raise ServiceValidationError(
+                    "ffmpeg executable was not found. Home Assistant OS and "
+                    "Home Assistant Container include ffmpeg; Core/venv installs "
+                    "must install ffmpeg separately."
+                ) from err
+            finally:
+                try:
+                    await hass.async_add_executor_job(
+                        _unlink_if_exists_sync,
+                        temporary_path,
+                    )
+                except OSError:
+                    pass
 
         if auto_cleanup:
             cleanup = await hass.async_add_executor_job(
                 _cleanup_export_files_sync,
                 export_dir,
-                _camera_export_prefix(camera_number),
+                _intercom_export_prefixes(camera_number),
                 retention_days,
                 max_total_mb * 1024 * 1024,
                 filename,
@@ -1466,8 +1439,6 @@ def async_setup_services(
 
         return {
             "device_id": call.data[ATTR_DEVICE_ID],
-            "skud_id": int(skud["id"]),
-            "camera_number": camera_number,
             "timezone": timezone_name,
             "start": start.isoformat(),
             "start_utc": datetime.fromtimestamp(
@@ -1490,6 +1461,7 @@ def async_setup_services(
             "source": export_source,
             "event_ref": event_ref,
             "existing": False,
+            "export_method": "direct" if direct else "ffmpeg",
             "cleanup": cleanup,
         }
 
@@ -1504,15 +1476,13 @@ def async_setup_services(
         items = await hass.async_add_executor_job(
             _list_export_files_sync,
             export_dir,
-            _camera_export_prefix(camera_number),
+            _intercom_export_prefixes(camera_number),
             media_key,
         )
 
         total_bytes = sum(int(item["size_bytes"]) for item in items)
         return {
             "device_id": call.data[ATTR_DEVICE_ID],
-            "skud_id": int(skud["id"]),
-            "camera_number": camera_number,
             "media_dir": media_key,
             "count": len(items),
             "total_bytes": total_bytes,
@@ -1531,7 +1501,7 @@ def async_setup_services(
         deleted = await hass.async_add_executor_job(
             _delete_export_file_sync,
             export_dir,
-            _camera_export_prefix(camera_number),
+            _intercom_export_prefixes(camera_number),
             filename,
         )
         if not deleted:
@@ -1539,8 +1509,6 @@ def async_setup_services(
 
         return {
             "device_id": call.data[ATTR_DEVICE_ID],
-            "skud_id": int(skud["id"]),
-            "camera_number": camera_number,
             "filename": filename,
             "deleted": True,
         }
@@ -1569,7 +1537,7 @@ def async_setup_services(
         cleanup = await hass.async_add_executor_job(
             _cleanup_export_files_sync,
             export_dir,
-            _camera_export_prefix(camera_number),
+            _intercom_export_prefixes(camera_number),
             retention_days,
             max_total_mb * 1024 * 1024,
             None,
@@ -1577,8 +1545,6 @@ def async_setup_services(
 
         return {
             "device_id": call.data[ATTR_DEVICE_ID],
-            "skud_id": int(skud["id"]),
-            "camera_number": camera_number,
             "retention_days": retention_days,
             "max_total_mb": max_total_mb,
             **cleanup,
@@ -1608,8 +1574,6 @@ def async_setup_services(
 
         return {
             "device_id": call.data[ATTR_DEVICE_ID],
-            "skud_id": int(skud["id"]),
-            "camera_number": camera_number,
             "timezone": timezone_name,
             "start": start.isoformat(),
             "start_utc": datetime.fromtimestamp(
@@ -1629,103 +1593,61 @@ def async_setup_services(
             ),
         }
 
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_LIST_FCM_SESSIONS,
-        async_list_fcm_sessions,
-        schema=LIST_FCM_SESSIONS_SCHEMA,
-        supports_response=SupportsResponse.ONLY,
+    async_register_admin_service(
+        hass, DOMAIN, SERVICE_LIST_FCM_SESSIONS, async_list_fcm_sessions,
+        schema=LIST_FCM_SESSIONS_SCHEMA, supports_response=SupportsResponse.ONLY,
     )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_REVOKE_FCM_SESSION,
-        async_revoke_fcm_session,
-        schema=REVOKE_FCM_SESSION_SCHEMA,
-        supports_response=SupportsResponse.ONLY,
+    async_register_admin_service(
+        hass, DOMAIN, SERVICE_REVOKE_FCM_SESSION, async_revoke_fcm_session,
+        schema=REVOKE_FCM_SESSION_SCHEMA, supports_response=SupportsResponse.ONLY,
     )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_REVOKE_OTHER_FCM_SESSIONS,
-        async_revoke_other_fcm_sessions,
-        schema=REVOKE_OTHER_FCM_SESSIONS_SCHEMA,
-        supports_response=SupportsResponse.ONLY,
+    async_register_admin_service(
+        hass, DOMAIN, SERVICE_REVOKE_OTHER_FCM_SESSIONS, async_revoke_other_fcm_sessions,
+        schema=REVOKE_OTHER_FCM_SESSIONS_SCHEMA, supports_response=SupportsResponse.ONLY,
     )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_GET_SETTINGS,
-        async_get_settings,
-        schema=GET_SETTINGS_SCHEMA,
-        supports_response=SupportsResponse.ONLY,
+    register_device_service(
+        hass, SERVICE_GET_SETTINGS, async_get_settings,
+        GET_SETTINGS_SCHEMA,
     )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_GET_RUNTIME_STATUS,
-        async_get_runtime_status,
-        schema=GET_RUNTIME_STATUS_SCHEMA,
-        supports_response=SupportsResponse.ONLY,
+    register_device_service(
+        hass, SERVICE_GET_RUNTIME_STATUS, async_get_runtime_status,
+        GET_RUNTIME_STATUS_SCHEMA,
     )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_GET_LAST_CALL_PREVIEW_URL,
-        async_get_last_call_preview_url,
-        schema=GET_LAST_CALL_PREVIEW_URL_SCHEMA,
-        supports_response=SupportsResponse.ONLY,
+    register_device_service(
+        hass, SERVICE_GET_LAST_CALL_PREVIEW_URL, async_get_last_call_preview_url,
+        GET_LAST_CALL_PREVIEW_URL_SCHEMA,
     )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_GET_ARCHIVE_RANGES,
-        async_get_ranges,
-        schema=GET_ARCHIVE_RANGES_SCHEMA,
-        supports_response=SupportsResponse.ONLY,
+    register_device_service(
+        hass, SERVICE_GET_ARCHIVE_RANGES, async_get_ranges,
+        GET_ARCHIVE_RANGES_SCHEMA,
     )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_GET_ARCHIVE_URL,
-        async_get_url,
-        schema=GET_ARCHIVE_URL_SCHEMA,
-        supports_response=SupportsResponse.ONLY,
+    register_device_service(
+        hass, SERVICE_GET_ARCHIVE_URL, async_get_url,
+        GET_ARCHIVE_URL_SCHEMA,
     )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_GET_ARCHIVE_DOWNLOAD_URL,
-        async_get_download_url,
-        schema=GET_ARCHIVE_DOWNLOAD_URL_SCHEMA,
-        supports_response=SupportsResponse.ONLY,
+    register_device_service(
+        hass, SERVICE_GET_ARCHIVE_DOWNLOAD_URL, async_get_download_url,
+        GET_ARCHIVE_DOWNLOAD_URL_SCHEMA, permission=POLICY_CONTROL,
     )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_LIST_ARCHIVE_EXPORTS,
-        async_list_archive_exports,
-        schema=LIST_ARCHIVE_EXPORTS_SCHEMA,
-        supports_response=SupportsResponse.ONLY,
+    register_device_service(
+        hass, SERVICE_LIST_ARCHIVE_EXPORTS, async_list_archive_exports,
+        LIST_ARCHIVE_EXPORTS_SCHEMA,
     )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_DELETE_ARCHIVE_EXPORT,
-        async_delete_archive_export,
-        schema=DELETE_ARCHIVE_EXPORT_SCHEMA,
-        supports_response=SupportsResponse.ONLY,
+    register_device_service(
+        hass, SERVICE_DELETE_ARCHIVE_EXPORT, async_delete_archive_export,
+        DELETE_ARCHIVE_EXPORT_SCHEMA, permission=POLICY_CONTROL,
     )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_CLEANUP_ARCHIVE_EXPORTS,
-        async_cleanup_archive_exports,
-        schema=CLEANUP_ARCHIVE_EXPORTS_SCHEMA,
-        supports_response=SupportsResponse.ONLY,
+    register_device_service(
+        hass, SERVICE_CLEANUP_ARCHIVE_EXPORTS, async_cleanup_archive_exports,
+        CLEANUP_ARCHIVE_EXPORTS_SCHEMA, permission=POLICY_CONTROL,
     )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_GET_CALL_EVENTS,
-        async_get_call_events,
-        schema=GET_CALL_EVENTS_SCHEMA,
-        supports_response=SupportsResponse.ONLY,
+    register_device_service(
+        hass, SERVICE_GET_CALL_EVENTS, async_get_call_events,
+        GET_CALL_EVENTS_SCHEMA,
     )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_GET_MOTION_EVENTS,
-        async_get_motion_events,
-        schema=GET_MOTION_EVENTS_SCHEMA,
-        supports_response=SupportsResponse.ONLY,
+    register_device_service(
+        hass, SERVICE_GET_MOTION_EVENTS, async_get_motion_events,
+        GET_MOTION_EVENTS_SCHEMA,
     )
     async_register_admin_service(
         hass,
@@ -1795,6 +1717,22 @@ def _camera_export_prefix(camera_number: str) -> str:
     return f"ufanet_{safe_camera}_"
 
 
+
+def _intercom_export_prefixes(camera_number: str) -> tuple[str, str]:
+    """Use an opaque prefix for new files and continue to recognize old exports."""
+    digest = hashlib.sha256(camera_number.encode()).hexdigest()[:20]
+    return f"ufanet_intercom_{digest}_", _camera_export_prefix(camera_number)
+
+
+def _export_matches_camera(filename: str, prefixes: str | tuple[str, ...]) -> bool:
+    match = _EXPORT_FILE_RE.fullmatch(filename)
+    if match is None:
+        return False
+    if isinstance(prefixes, str):
+        prefixes = (prefixes,)
+    return f"ufanet_{match['camera']}_" in prefixes
+
+
 def _archive_export_location(hass: HomeAssistant) -> tuple[str, Path]:
     """Resolve the Home Assistant media directory used by Ufanet exports."""
     media_dirs = hass.config.media_dirs
@@ -1819,12 +1757,13 @@ async def _async_archive_export_location(
 
 def _find_existing_call_export_sync(
     export_dir: Path,
-    expected_prefix: str,
+    expected_prefix: str | tuple[str, ...],
     event_ref: str,
 ) -> tuple[Path, int] | None:
     """Return one existing call export and its size."""
     candidates = sorted(
-        export_dir.glob(f"{expected_prefix}*_call_{event_ref}.mp4")
+        path for path in export_dir.glob(f"*_call_{event_ref}.mp4")
+        if _export_matches_camera(path.name, expected_prefix)
     )
     for path in candidates:
         try:
@@ -1859,13 +1798,13 @@ def _required_file_size_sync(path: Path) -> int:
 
 def _validated_export_path(
     export_dir: Path,
-    expected_prefix: str,
+    expected_prefix: str | tuple[str, ...],
     filename: str,
 ) -> Path:
     """Validate a user-supplied export basename without allowing traversal."""
     if not filename or Path(filename).name != filename:
         raise ServiceValidationError("Invalid archive export filename")
-    if not filename.startswith(expected_prefix) or not filename.endswith(".mp4"):
+    if not _export_matches_camera(filename, expected_prefix):
         raise ServiceValidationError(
             "Archive export does not belong to the selected intercom camera"
         )
@@ -1920,7 +1859,7 @@ def _export_item(
 
 def _list_export_files_sync(
     export_dir: Path,
-    expected_prefix: str,
+    expected_prefix: str | tuple[str, ...],
     media_key: str,
 ) -> list[dict[str, Any]]:
     """List camera-specific exports, newest first."""
@@ -1931,9 +1870,7 @@ def _list_export_files_sync(
         path
         for path in export_dir.iterdir()
         if path.is_file()
-        and path.name.startswith(expected_prefix)
-        and path.name.endswith(".mp4")
-        and not path.name.startswith(".")
+        and _export_matches_camera(path.name, expected_prefix)
     ]
     paths.sort(key=lambda path: path.stat().st_mtime, reverse=True)
     return [_export_item(path, media_key) for path in paths]
@@ -1941,7 +1878,7 @@ def _list_export_files_sync(
 
 def _delete_export_file_sync(
     export_dir: Path,
-    expected_prefix: str,
+    expected_prefix: str | tuple[str, ...],
     filename: str,
 ) -> bool:
     """Delete one validated camera-specific export."""
@@ -1954,7 +1891,7 @@ def _delete_export_file_sync(
 
 def _cleanup_export_files_sync(
     export_dir: Path,
-    expected_prefix: str,
+    expected_prefix: str | tuple[str, ...],
     retention_days: int,
     max_total_bytes: int,
     keep_filename: str | None,
@@ -1979,9 +1916,7 @@ def _cleanup_export_files_sync(
         path
         for path in export_dir.iterdir()
         if path.is_file()
-        and path.name.startswith(expected_prefix)
-        and path.name.endswith(".mp4")
-        and not path.name.startswith(".")
+        and _export_matches_camera(path.name, expected_prefix)
     ]
 
     deleted_files: list[str] = []
@@ -2008,8 +1943,7 @@ def _cleanup_export_files_sync(
                 else:
                     deleted_files.append(path.name)
                     deleted_bytes += size
-                if path in paths:
-                    paths.remove(path)
+                paths.remove(path)
 
     # Phase 2: total-size cap. Oldest files go first.
     existing: list[tuple[Path, int, float]] = []
@@ -2039,9 +1973,7 @@ def _cleanup_export_files_sync(
         path
         for path in export_dir.iterdir()
         if path.is_file()
-        and path.name.startswith(expected_prefix)
-        and path.name.endswith(".mp4")
-        and not path.name.startswith(".")
+        and _export_matches_camera(path.name, expected_prefix)
     ]
     remaining_bytes = 0
     for path in remaining:
@@ -2084,6 +2016,11 @@ def _call_event_datetime(event: dict[str, Any]) -> datetime | None:
 
 
 
+
+def _public_guest_invite(invite: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in invite.items() if key != "skud_id"}
+
+
 def _temporary_link_token(link: Any) -> str | None:
     """Extract a temporary key token from its returned web URL."""
     if not isinstance(link, str) or not link:
@@ -2098,8 +2035,7 @@ def _temporary_link_token(link: Any) -> str | None:
     if not values:
         return None
 
-    token = values[0]
-    return token if isinstance(token, str) and token else None
+    return values[0]
 
 
 def _resolve_device_runtime(
@@ -2122,7 +2058,9 @@ def _resolve_device_runtime(
         raise ServiceValidationError("Selected device is not a Ufanet Intercom device")
 
     runtimes = hass.data.get(DOMAIN, {})
-    for runtime in runtimes.values():
+    matches = []
+    for entry_id in device.config_entries:
+        runtime = runtimes.get(entry_id)
         if not isinstance(runtime, dict):
             continue
         coordinator = runtime.get("coordinator")
@@ -2131,8 +2069,12 @@ def _resolve_device_runtime(
         for skud_id in skud_ids:
             skud = coordinator.data.get(skud_id)
             if skud is not None:
-                return runtime, skud
+                matches.append((runtime, skud))
 
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        raise ServiceValidationError("Selected intercom matches more than one Ufanet account")
     raise ServiceValidationError("Ufanet configuration entry for this device is not loaded")
 
 
@@ -2184,8 +2126,8 @@ def _ranges_response(
 
     return {
         "device_id": device_id,
-        "skud_id": int(skud["id"]),
-        "camera_number": str(skud["cctv_number"]),
+
+
         "timezone": timezone_name,
         "archive_name": tariff.get("name"),
         "dvr_hours": tariff.get("dvr_hours"),
@@ -2199,6 +2141,21 @@ def _ranges_response(
         "days": days,
         "ranges": formatted,
     }
+
+
+def _archive_offset_boundary(start: int, end: int, zone: tzinfo) -> int:
+    """Find the first offset change inside a camera-local day segment."""
+    offset = datetime.fromtimestamp(start, zone).utcoffset()
+    if datetime.fromtimestamp(end - 1, zone).utcoffset() == offset:
+        return end
+    low, high = start + 1, end - 1
+    while low < high:
+        middle = (low + high) // 2
+        if datetime.fromtimestamp(middle, zone).utcoffset() == offset:
+            low = middle + 1
+        else:
+            high = middle
+    return low
 
 
 def _archive_days(
@@ -2222,12 +2179,9 @@ def _archive_days(
             next_day = day + timedelta(days=1)
             next_midnight = datetime.combine(next_day, time.min, tzinfo=zone)
             boundary = int(next_midnight.timestamp())
-            segment_end = min(end, boundary)
-
-            midnight = datetime.combine(day, time.min, tzinfo=zone)
-            midnight_ts = int(midnight.timestamp())
-            start_second = max(0, cursor - midnight_ts)
-            end_second = min(86400, segment_end - midnight_ts)
+            segment_end = _archive_offset_boundary(cursor, min(end, boundary), zone)
+            start_second = local.hour * 3600 + local.minute * 60 + local.second
+            end_second = min(86400, start_second + segment_end - cursor)
 
             by_date.setdefault(day.isoformat(), []).append(
                 {
@@ -2244,7 +2198,12 @@ def _archive_days(
         raw = sorted(by_date[day_text], key=lambda item: item["from"])
         merged: list[dict[str, int]] = []
         for item in raw:
-            if merged and item["from"] <= merged[-1]["to"] + 3:
+            if (
+                merged
+                and item["from"] <= merged[-1]["to"] + 3
+                and item["start_second"] - item["from"]
+                == merged[-1]["start_second"] - merged[-1]["from"]
+            ):
                 merged[-1]["to"] = max(merged[-1]["to"], item["to"])
                 merged[-1]["end_second"] = max(
                     merged[-1]["end_second"], item["end_second"]

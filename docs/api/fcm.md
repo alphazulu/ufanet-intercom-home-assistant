@@ -32,6 +32,10 @@ The required JSON is read from `ufanet_intercom/firebase_config.json` under the 
 
 The component deliberately does not parse or retain APK files. Extraction stays a separate, auditable local step and avoids adding Android resource parsers and an APK upload surface to Home Assistant.
 
+For compatibility with `firebase-messaging` 0.4.5, the component selects `dh` from `Crypto-Key` and `salt` from `Encryption`, then restores the Base64URL padding before decoding. A packet with damaged headers or ciphertext is skipped so the connection can continue receiving subsequent notifications.
+
+Push reasons `online` and `archive` can emit the Home Assistant event `ufanet_intercom_camera_notification`. The component resolves the camera only within the relevant integration entry. The event contains the HA `device_id`, `view`, and `event_epoch` in seconds. The Companion link uses the dashboard path configured in the blueprint.
+
 ## Firebase client configuration
 
 The receiver needs values present in the packaged resources of the official Android client:
@@ -227,7 +231,7 @@ unregister_other_fcm_registrations
 
 Normal authorization services use `logout_device`. Advanced FCM services use `DELETE /api/v0/fcm/` and explicitly warn that the tested refresh authorization is invalidated even though `logout_device` is not called.
 
-Public rows use opaque `authorization_ref` or `fcm_ref` values. Raw provider `device_id` values and FCM tokens are never returned. Home Assistant-owned registrations proven from private local state are protected, and ownership verification fails closed before destructive operations. Bulk actions require an exact expected target count from the current snapshot and abort if the inventory changes.
+Public rows use opaque `authorization_ref` or `fcm_ref` values. Raw provider `device_id` values and FCM tokens are never returned. Home Assistant-owned registrations proven from private local state are protected, and ownership verification fails closed before destructive operations. Bulk actions require the exact list of eligible opaque references in `expected_refs` from the last inventory response and abort if the inventory changes.
 
 The historical services:
 

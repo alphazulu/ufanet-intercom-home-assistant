@@ -4,14 +4,17 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.ufanet_intercom.const import DOMAIN
+from custom_components.ufanet_intercom.api import UfanetConnectionError, UfanetResponseError
+from custom_components.ufanet_intercom.const import CONF_EXPORT_AUTO_CLEANUP, DOMAIN
 from custom_components.ufanet_intercom.private_runtime import (
     UfanetPrivateCameraRuntime,
     private_camera_ref,
@@ -530,8 +533,154 @@ async def test_private_delete_missing_export_is_rejected(hass, tmp_path) -> None
                 SERVICE_PRIVATE_DELETE_ARCHIVE_EXPORT,
                 {
                     "device_id": device.id,
-                    "filename": f"ufanet_{target_ref}_missing.mp4",
+                    "filename": f"ufanet_{target_ref}_2026-10-12_11-15-00_60s.mp4",
                 },
                 blocking=True,
                 return_response=True,
             )
+
+
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("no archive", "Archive is not available"),
+        ("out of range", "interval is unavailable"),
+        ("offline", "Unable to prepare"),
+        ("automatic cleanup disabled", None),
+    ],
+)
+async def test_standalone_export_validation_and_explicit_retention_policy(hass, tmp_path, case, message):
+    device, api, manager, target_ref = _install_runtime(hass)
+    hass.config.media_dirs = {"local": str(tmp_path)}
+    api.async_get_camera = AsyncMock(return_value={})
+    api.async_get_archive_url = AsyncMock(return_value={
+        "start": 1_767_225_600, "duration": 30, "requested_duration": 30,
+        "range_from": 1_767_225_500, "range_duration": 600,
+        "url": "https://example.invalid/fixture.m3u8",
+    })
+    if case == "no archive":
+        manager.archive_controllers.pop(target_ref)
+    elif case == "out of range":
+        api.async_get_archive_url.side_effect = UfanetResponseError("fixture")
+    elif case == "offline":
+        api.async_get_archive_url.side_effect = UfanetConnectionError("fixture")
+    else:
+        hass.data[DOMAIN][manager.entry.entry_id]["options"][CONF_EXPORT_AUTO_CLEANUP] = False
+
+    async def call():
+        return await hass.services.async_call(
+            DOMAIN, SERVICE_PRIVATE_GET_ARCHIVE_DOWNLOAD_URL,
+            {"device_id": device.id, "start": "2026-01-01T00:00:00", "duration": 30},
+            blocking=True, return_response=True,
+        )
+
+    async def spawn(*command, **kwargs):
+        Path(command[-1]).write_bytes(b"fixture")
+        return MagicMock(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
+
+    with patch("asyncio.create_subprocess_exec", side_effect=spawn) as ffmpeg:
+        if message:
+            with pytest.raises(HomeAssistantError, match=message):
+                await call()
+            ffmpeg.assert_not_awaited()
+        else:
+            result = await call()
+            assert result["cleanup"]["skipped"] is True
+            assert Path(tmp_path / result["relative_path"]).read_bytes() == b"fixture"
+    if case == "no archive":
+        api.async_get_camera.assert_not_awaited()
+
+
+async def test_standalone_motion_loader_does_not_disclose_provider_errors(hass):
+    device, _api, _manager, _ref = _install_runtime(hass)
+    with (
+        patch(
+            "custom_components.ufanet_intercom.private_services.async_get_motion_timeline_events",
+            AsyncMock(side_effect=UfanetConnectionError("private fixture text")),
+        ),
+        pytest.raises(HomeAssistantError, match="Unable to load standalone motion timeline") as error,
+    ):
+        await hass.services.async_call(
+            DOMAIN, SERVICE_PRIVATE_GET_MOTION_EVENTS, {"device_id": device.id, "date": "2026-04-05"},
+            blocking=True, return_response=True,
+        )
+    assert "private fixture text" not in str(error.value)
+
+
+async def test_private_archive_url_uses_camera_zone_for_naive_time(hass):
+    device, api, _manager, _ref = _install_runtime(hass)
+    api.async_get_camera = AsyncMock(return_value={"timezone": "Asia/Vladivostok"})
+    aware = datetime.fromisoformat("2026-01-02T03:04:05+10:00")
+    timestamp = int(aware.timestamp())
+    api.async_get_archive_url = AsyncMock(return_value={
+        "start": timestamp, "duration": 30, "requested_duration": 30,
+        "range_from": timestamp - 1, "range_duration": 600,
+        "url": "https://example.invalid/fixture", "vendor": "UMS",
+    })
+    result = await hass.services.async_call(
+        DOMAIN, SERVICE_PRIVATE_GET_ARCHIVE_URL,
+        {"device_id": device.id, "start": "2026-01-02T03:04:05", "duration": 30},
+        blocking=True, return_response=True,
+    )
+    api.async_get_archive_url.assert_awaited_once_with(_PROVIDER_CAMERA, timestamp, 30)
+    assert result["start"] == aware.isoformat()
+
+
+def test_private_resolver_rejects_multiple_targets_and_ignores_stale_identifier(hass):
+    device, _api, manager, ref = _install_runtime(hass)
+    another = "fixture-another-camera"
+    another_ref = private_camera_ref(another)
+    registry = dr.async_get(hass)
+    registry.async_update_device(
+        device.id, new_identifiers={(DOMAIN, ref), (DOMAIN, another_ref)}
+    )
+    assert _resolve_private_target(hass, device.id)[2] == ref
+    manager.coordinator.data[another] = {**manager.coordinator.data[_PROVIDER_CAMERA], "number": another}
+    with pytest.raises(HomeAssistantError, match="more than one"):
+        _resolve_private_target(hass, device.id)
+
+    hass.data[DOMAIN].pop(manager.entry.entry_id)
+    with pytest.raises(HomeAssistantError, match="runtime is not available"):
+        _resolve_private_target(hass, device.id)
+
+
+async def test_private_export_preserves_original_error_when_partial_cleanup_fails(hass, tmp_path):
+    device, api, _manager, _ref = _install_runtime(hass)
+    hass.config.media_dirs = {"local": str(tmp_path)}
+    api.async_get_camera = AsyncMock(return_value={"timezone": "UTC"})
+    api.async_get_archive_url = AsyncMock(return_value={
+        "start": 1_767_225_600, "duration": 30, "requested_duration": 30,
+        "range_from": 1_767_225_500, "range_duration": 600,
+        "url": "https://example.invalid/fixture.m3u8",
+    })
+    process = MagicMock(returncode=1, communicate=AsyncMock(return_value=(b"", b"fixture")))
+    with (
+        patch("asyncio.create_subprocess_exec", AsyncMock(return_value=process)),
+        patch("custom_components.ufanet_intercom.private_services._unlink_if_exists_sync", side_effect=[False, OSError("fixture")]),
+        pytest.raises(HomeAssistantError, match="could not export"),
+    ):
+        await hass.services.async_call(
+            DOMAIN, SERVICE_PRIVATE_GET_ARCHIVE_DOWNLOAD_URL,
+            {"device_id": device.id, "start": "2026-01-01T00:00:00Z"},
+            blocking=True, return_response=True,
+        )
+
+
+async def test_private_archive_url_rejects_live_only_camera(hass):
+    device, api, manager, ref = _install_runtime(hass)
+    manager.archive_controllers.pop(ref)
+    api.async_get_camera = AsyncMock()
+    with pytest.raises(HomeAssistantError, match="Archive is not available"):
+        await hass.services.async_call(
+            DOMAIN, SERVICE_PRIVATE_GET_ARCHIVE_URL,
+            {"device_id": device.id, "start": "2026-01-02T03:04:05Z"},
+            blocking=True, return_response=True,
+        )
+    api.async_get_camera.assert_not_awaited()
+
+
+def test_standalone_target_ignores_non_camera_runtime_for_owning_entry(hass):
+    device, _api, manager, _ref = _install_runtime(hass)
+    hass.data[DOMAIN][manager.entry.entry_id]["private_camera_runtime"] = object()
+    with pytest.raises(HomeAssistantError, match="runtime is not available"):
+        _resolve_private_target(hass, device.id)

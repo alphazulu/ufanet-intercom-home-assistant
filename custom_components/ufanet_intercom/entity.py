@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -16,6 +17,11 @@ def device_name(skud: dict[str, Any]) -> str:
         or skud.get("string_view")
         or f"Ufanet intercom {skud.get('id', 'unknown')}"
     )
+
+
+def intercom_ref(skud_id: int, entry_id: str = "") -> str:
+    """Return the opaque reference used in public intercom event payloads."""
+    return "intercom_" + hashlib.sha256(f"{entry_id}\0{skud_id}".encode()).hexdigest()[:20]
 
 
 def device_info(skud: dict[str, Any]) -> DeviceInfo:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -10,6 +11,7 @@ from aiohttp import ClientError
 import pytest
 
 from custom_components.ufanet_intercom.api import (
+    CALL_PREVIEW_MAX_BYTES,
     UfanetApi,
     UfanetAuthError,
     UfanetCallPreviewError,
@@ -89,6 +91,15 @@ async def test_ufanet_request_propagates_second_auth_failure(api: UfanetApi) -> 
 
 
 @pytest.mark.asyncio
+async def test_door_request_is_not_replayed_after_auth_failure(api: UfanetApi) -> None:
+    api._ensure_ufanet_access = AsyncMock()
+    api._request_json = AsyncMock(side_effect=UfanetAuthError("expired"))
+    with pytest.raises(UfanetAuthError):
+        await api.async_open_door(123)
+    api._request_json.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_call_media_requires_object(api: UfanetApi) -> None:
     api._async_ufanet_json = AsyncMock(return_value=[])  # type: ignore[method-assign]
     with pytest.raises(UfanetResponseError, match="CCTV history"):
@@ -117,6 +128,7 @@ async def test_register_fcm_device_uses_confirmed_contract(api: UfanetApi) -> No
             "os": 0,
             "token_type": 0,
         },
+        retry_auth=False,
     )
 
 
@@ -180,6 +192,7 @@ async def test_logout_fcm_device_uses_live_confirmed_contract(api: UfanetApi) ->
         "POST",
         "/api/v4/fcm_device/logout_device/",
         json_body={"device_id": "private-device"},
+        retry_auth=False,
     )
 
 
@@ -193,6 +206,7 @@ async def test_unregister_fcm_device_uses_confirmed_contract(api: UfanetApi) -> 
         "DELETE",
         "/api/v0/fcm/",
         json_body={"device_id": "Home Assistant_uuid"},
+        retry_auth=False,
     )
 
 
@@ -332,6 +346,7 @@ async def test_call_preview_download_upgrades_http_and_limits_size(
     api._request_bytes.assert_awaited_once_with(  # type: ignore[attr-defined]
         "https://media.example/preview.mp4?token=private",
         allow_redirects=False,
+        max_bytes=CALL_PREVIEW_MAX_BYTES,
     )
 
     api._request_bytes.reset_mock()  # type: ignore[attr-defined]
@@ -341,6 +356,7 @@ async def test_call_preview_download_upgrades_http_and_limits_size(
     api._request_bytes.assert_awaited_once_with(  # type: ignore[attr-defined]
         "https://media.example/preview.mp4?token=private",
         allow_redirects=False,
+        max_bytes=CALL_PREVIEW_MAX_BYTES,
     )
 
     api._request_bytes = AsyncMock(return_value=b"")  # type: ignore[method-assign]
@@ -348,17 +364,28 @@ async def test_call_preview_download_upgrades_http_and_limits_size(
         await api.async_get_call_preview("https://media.example/preview.mp4")
     assert err.value.code == "empty_preview"
 
-    api._request_bytes = AsyncMock(return_value=b"mp4")  # type: ignore[method-assign]
 
+@pytest.mark.asyncio
+async def test_call_preview_stops_reading_when_chunked_body_exceeds_limit(api: UfanetApi) -> None:
+    seen = []
+
+    async def chunks(_chunk_size):
+        for chunk in (b"ab", b"cd", b"ef"):
+            seen.append(chunk)
+            yield chunk
+
+    response = MagicMock(status=200, content_length=None)
+    response.content.iter_chunked = chunks
+    api._session.get = AsyncMock(return_value=response)
     with (
-        patch(
-            "custom_components.ufanet_intercom.api.CALL_PREVIEW_MAX_BYTES",
-            2,
-        ),
+        patch("custom_components.ufanet_intercom.api.CALL_PREVIEW_MAX_BYTES", 3),
         pytest.raises(UfanetCallPreviewError, match="size limit") as err,
     ):
         await api.async_get_call_preview("https://media.example/preview.mp4")
     assert err.value.code == "size_limit"
+    assert seen == [b"ab", b"cd"]
+    response.read.assert_not_called()
+    response.release.assert_called_once()
 
 
 @pytest.mark.parametrize(
@@ -595,3 +622,219 @@ async def test_fcm_authorization_status_returns_none_when_owned_device_is_absent
         )
         is None
     )
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ([], "Unexpected"),
+        ({"result": None}, "Unexpected"),
+        ({"result": {}}, "intercom list"),
+        ({"result": {"intercoms": [None]}}, "invalid item"),
+        ({"result": {"intercoms": [{"id": True, "has_key_recording_support": True}]}}, "invalid fields"),
+        ({"result": {"intercoms": [{"id": 7, "has_key_recording_support": "yes"}]}}, "invalid fields"),
+        ({"result": {"intercoms": [], "page_info": {"next_page": True}}}, "pagination"),
+        ({"result": {"intercoms": [], "page_info": {"next_page": 0}}}, "pagination"),
+        ({"result": {"intercoms": [], "page_info": {"next_page": "2"}}}, "pagination"),
+    ],
+)
+async def test_key_capability_inventory_rejects_malformed_pages(api, payload, message):
+    api._async_ufanet_json = AsyncMock(return_value=payload)
+    with pytest.raises(UfanetResponseError, match=message):
+        await api.async_get_key_recording_intercom_ids()
+
+
+async def test_key_capability_pagination_stops_if_provider_repeats_a_page(api):
+    api._async_ufanet_json = AsyncMock(return_value={"result": {
+        "intercoms": [
+            {"id": 7, "has_key_recording_support": False},
+            {"id": 8, "has_key_recording_support": True},
+        ],
+        "page_info": {"next_page": 1},
+    }})
+    assert await api.async_get_key_recording_intercom_ids() == {8}
+    api._async_ufanet_json.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("operation", "args", "data", "message"),
+    [
+        ("async_open_door", (7,), [], "not confirmed"),
+        ("async_open_door", (7,), {"result": False}, "not confirmed"),
+        ("async_create_temporary_guest_link", (7, 5), [], "Unexpected"),
+        ("async_revoke_temporary_guest_link", (7, "fixture"), [], "Unexpected"),
+        ("async_get_shared_access_users", (7,), [], "Unexpected"),
+        ("async_revoke_shared_access", (42,), [], "Unexpected"),
+        ("async_get_authorized_fcm_devices", (), {}, "no device list"),
+        ("async_get_authorized_fcm_devices", (), {"data": {"device_list": [None]}}, "invalid item"),
+        ("async_get_authorized_fcm_devices", (), {"data": {"device_list": [{"device_id": ""}]}}, "invalid device ID"),
+        ("async_get_authorized_fcm_devices", (), {"data": {"device_list": [{"device_id": "id", "title": 1}]}}, "invalid title"),
+        ("async_get_authorized_fcm_devices", (), {"data": {"device_list": [{"device_id": "id", "last_update": None}]}}, "invalid status fields"),
+        ("async_get_authorized_fcm_devices", (), {"data": {"device_list": [{"device_id": "id", "last_update": " "}]}}, "invalid status fields"),
+        ("async_get_authorized_fcm_devices", (), {"data": {"device_list": [{"device_id": "id", "last_update": "2026-01-01T00:00:00Z"}]}}, "invalid status fields"),
+        ("async_get_call_history", (), {"results": {}}, "call-history"),
+    ],
+)
+async def test_api_rejects_malformed_provider_responses(api, operation, args, data, message):
+    api._async_ufanet_json = AsyncMock(return_value=data)
+    with pytest.raises(UfanetResponseError, match=message):
+        await getattr(api, operation)(*args)
+
+
+@pytest.mark.parametrize(
+    ("operation", "args", "data", "expected"),
+    [
+        ("async_revoke_temporary_guest_link", (7, "fixture"), {"ok": True}, {"ok": True}),
+        ("async_revoke_shared_access", (42,), {"status": "ok"}, {"status": "ok"}),
+        ("async_revoke_shared_access", (42,), {}, {}),
+        ("async_get_call_media", ("fixture",), {"preview": "https://example.invalid"}, {"preview": "https://example.invalid"}),
+    ],
+)
+async def test_api_returns_acknowledged_response(api, operation, args, data, expected):
+    api._async_ufanet_json = AsyncMock(return_value=data)
+    assert await getattr(api, operation)(*args) == expected
+    api._async_ufanet_json.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("method", "args", "response", "message"),
+    [
+        ("async_get_physical_keys", (), {}, "no key list"),
+        ("async_get_physical_keys", (), {"data": {"keys": [None]}}, "invalid item"),
+        ("async_get_physical_keys", (), {"data": {"keys": [{"id": True, "devices": []}]}}, "invalid fields"),
+        ("async_get_physical_keys", (), {"data": {"keys": [{"id": "7", "devices": []}]}}, "invalid fields"),
+        ("async_get_physical_keys", (), {"data": {"keys": [{"id": 7, "devices": 1}]}}, "invalid fields"),
+        ("async_get_physical_keys", (), {"data": {"keys": [{"id": 7, "devices": [None]}]}}, "invalid device reference"),
+        ("async_get_key_passage_history", (7,), [], "Unexpected"),
+        ("async_get_key_passage_history", (7,), {"count": True}, "pagination"),
+        ("async_get_key_passage_history", (7,), {"count": -1}, "pagination"),
+        ("async_get_key_passage_history", (7,), {"count": "1"}, "pagination"),
+        ("async_get_key_passage_history", (7,), {"count": 0, "current_page": 0, "page_count": 0, "page_size": 0}, "no results list"),
+        ("async_get_key_passage_history", (7,), {"count": 1, "current_page": 0, "page_count": 0, "page_size": 1, "results": [None]}, "invalid item"),
+    ],
+)
+async def test_base_key_api_rejects_invalid_envelope_and_fields(api, method, args, response, message):
+    api._async_ufanet_json = AsyncMock(return_value=response)
+    with pytest.raises(UfanetResponseError, match=message):
+        await getattr(api, method)(*args)
+
+
+async def test_skud_inventory_ignores_non_list_when_other_assignment_is_valid(api):
+    api._async_ufanet_json = AsyncMock(side_effect=[{}, [{"id": 7}]])
+    assert await api.async_get_skuds() == [{"id": 7, "_is_shared": False}]
+
+
+async def test_ufanet_auth_failure_preserves_a_concurrently_refreshed_token(api):
+    api._access_token = "previous"
+    api._ensure_ufanet_access = AsyncMock()
+
+    async def rejecting_request(*args, **kwargs):
+        api._access_token = "already-refreshed"
+        raise UfanetAuthError("fixture")
+
+    api._request_json = AsyncMock(side_effect=rejecting_request)
+    with pytest.raises(UfanetAuthError):
+        await api._async_ufanet_json("GET", "/fixture", retry_auth=False)
+    assert api._access_token == "already-refreshed"
+
+
+async def test_ufanet_auth_renews_missing_access_before_any_call(api):
+    api._async_refresh_ufanet = AsyncMock()
+    await api._ensure_ufanet_access()
+    api._async_refresh_ufanet.assert_awaited_once()
+
+
+async def test_ucams_auth_reuses_token_and_rejects_missing_ufanet_session(api):
+    api._ensure_ufanet_access = AsyncMock()
+    api._request_json = AsyncMock()
+    api._ucams_token = _jwt(4_000_000_000)
+    await api._ensure_ucams_auth()
+    api._request_json.assert_not_awaited()
+    api._ucams_token = None
+    with pytest.raises(UfanetAuthError, match="unavailable"):
+        await api._ensure_ucams_auth()
+
+
+async def test_ucams_auth_and_camera_loading_share_in_flight_requests(api):
+    api._ensure_ufanet_access = AsyncMock()
+    api._access_token = _jwt(4_000_000_000)
+    api._request_json = AsyncMock(return_value={"token": _jwt(4_000_000_000)})
+    await api._ucams_lock.acquire()
+    first = asyncio.create_task(api._ensure_ucams_auth())
+    second = asyncio.create_task(api._ensure_ucams_auth())
+    await asyncio.sleep(0)
+    api._ucams_lock.release()
+    await asyncio.gather(first, second)
+    api._request_json.assert_awaited_once()
+
+    camera = {
+        "token_l": _jwt(4_000_000_000), "token_r": _jwt(4_000_000_000),
+        "server": {"domain": "media.example", "screenshot_domain": "shots.example"},
+    }
+    api._async_ucams_json = AsyncMock(return_value={"results": [camera]})
+    lock = api._camera_locks.setdefault("fixture", asyncio.Lock())
+    await lock.acquire()
+    first = asyncio.create_task(api.async_get_camera("fixture"))
+    second = asyncio.create_task(api.async_get_camera("fixture"))
+    await asyncio.sleep(0)
+    lock.release()
+    assert await asyncio.gather(first, second) == [camera, camera]
+    api._async_ucams_json.assert_awaited_once()
+
+
+async def test_ucams_auth_fails_after_one_retry(api):
+    api._ensure_ucams_auth = AsyncMock()
+    api._request_json = AsyncMock(side_effect=UfanetAuthError("expired"))
+    with pytest.raises(UfanetAuthError):
+        await api._async_ucams_json("GET", "/fixture")
+    assert api._request_json.await_count == 2
+
+
+async def test_archive_range_auth_failure_is_not_retried_twice(api):
+    api.async_get_camera = AsyncMock(return_value={"token_r": "fixture", "server": {"domain": "example.invalid"}})
+    api._request_json = AsyncMock(side_effect=UfanetAuthError("expired"))
+    with pytest.raises(UfanetAuthError):
+        await api.async_get_archive_ranges("fixture")
+    assert api._request_json.await_count == 2
+    assert api.async_get_camera.await_args.kwargs["force"] is True
+
+
+@pytest.mark.parametrize("data", [[], "not a report"])
+async def test_archive_range_envelope_distinguishes_empty_from_invalid(api, data):
+    api.async_get_camera = AsyncMock(return_value={"token_r": "fixture", "server": {"domain": "example.invalid"}})
+    api._request_json = AsyncMock(return_value=data)
+    if data == []:
+        assert await api.async_get_archive_ranges("fixture") == []
+    else:
+        with pytest.raises(UfanetResponseError, match="Unexpected"):
+            await api.async_get_archive_ranges("fixture")
+
+
+@pytest.mark.parametrize("length", [None, 4, 6])
+async def test_preview_reads_bounded_body_or_rejects_large_content_length(api, length):
+    async def chunks(_chunk_size):
+        yield b"abc"
+        yield b"d"
+
+    response = MagicMock(status=200, content_length=length)
+    response.content.iter_chunked = chunks
+    api._session.get = AsyncMock(return_value=response)
+    with patch("custom_components.ufanet_intercom.api.CALL_PREVIEW_MAX_BYTES", 4):
+        if length == 6:
+            with pytest.raises(UfanetCallPreviewError, match="size limit"):
+                await api.async_get_call_preview("https://example.invalid/fixture")
+        else:
+            assert await api.async_get_call_preview("https://example.invalid/fixture") == b"abcd"
+    response.release.assert_called_once()
+
+
+def test_opaque_provider_error_body_is_rendered_without_assuming_detail_object():
+    assert _response_message(418, "[]") == "HTTP 418: []"
+    assert _response_message(418, "{}") == "HTTP 418: {}"
+
+
+async def test_confirmed_relay_result_is_accepted_without_retry(api):
+    api._async_ufanet_json = AsyncMock(return_value={"result": True})
+    assert await api.async_open_door(7) is None
+    assert api._async_ufanet_json.await_count == 1
+    assert not api._async_ufanet_json.await_args.kwargs["retry_auth"]

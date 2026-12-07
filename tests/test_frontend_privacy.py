@@ -1,6 +1,10 @@
-"""Static regression checks for private media handling in the custom card."""
+"""Regression checks for the custom card."""
 
 from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
 
 CARD_PATH = (
     Path(__file__).resolve().parents[1]
@@ -9,6 +13,16 @@ CARD_PATH = (
     / "frontend"
     / "ufanet-archive-card.js"
 )
+
+
+def test_card_rebinds_after_configuration_changes_and_opens_live_without_archive() -> None:
+    if (node := shutil.which("node")) is None:
+        pytest.skip("Node.js is needed to exercise the custom card")
+    subprocess.run(
+        [node, str(Path(__file__).with_name("frontend_card_lifecycle.cjs")), str(CARD_PATH)],
+        check=True,
+        timeout=10,
+    )
 
 
 def test_last_call_button_uses_ha_image_proxy_not_ufanet_state_url() -> None:
@@ -38,7 +52,7 @@ def test_fcm_session_ui_uses_safe_refs_and_protection_guards() -> None:
     assert '"revoke_fcm_session"' in source
     assert '"revoke_other_fcm_sessions"' in source
     assert "session_ref: session.session_ref" in source
-    assert "expected_count: count" in source
+    assert "expected_refs: expectedRefs" in source
     assert "confirm: true" in source
     assert "session.protected === true" in source
     assert "Home Assistant • защищено" in source

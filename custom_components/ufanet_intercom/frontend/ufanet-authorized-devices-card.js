@@ -368,7 +368,10 @@
 
     proto._revokeOtherFcmSessions = async function () {
       if (!this._deviceId || this._fcmSessionsLoading || !this._fcmSessions) return;
-      const count = Number(this._fcmSessions.revocable_count || 0);
+      const expectedRefs = (this._fcmSessions.authorizations || [])
+        .filter((row) => row.protected === false)
+        .map((row) => row.authorization_ref);
+      const count = expectedRefs.length;
       if (!Number.isInteger(count) || count < 1) {
         this._setFcmSessionStatus("Нет устройств, доступных для массового отзыва", "info");
         return;
@@ -388,7 +391,7 @@
       try {
         const response = await this._callResponseService("revoke_other_authorized_devices", {
           device_id: this._deviceId,
-          expected_count: count,
+          expected_refs: expectedRefs,
           confirm: true,
         });
         this._fcmSessions = null;
@@ -569,7 +572,10 @@
     proto._unregisterOtherAdvancedFcmRegistrations = async function () {
       this._ensureAuthorizedDeviceState();
       if (!this._deviceId || this._advancedFcmLoading || !this._advancedFcmSnapshot) return;
-      const count = Number(this._advancedFcmSnapshot.removable_count || 0);
+      const expectedRefs = (this._advancedFcmSnapshot.registrations || [])
+        .filter((row) => row.protected === false)
+        .map((row) => row.fcm_ref);
+      const count = expectedRefs.length;
       if (!Number.isInteger(count) || count < 1) {
         this._setAdvancedFcmStatus("Нет FCM-регистраций, доступных для удаления", "info");
         return;
@@ -589,7 +595,7 @@
       try {
         const response = await this._callResponseService("unregister_other_fcm_registrations", {
           device_id: this._deviceId,
-          expected_count: count,
+          expected_refs: expectedRefs,
           confirm: true,
         });
         this._advancedFcmSnapshot = null;

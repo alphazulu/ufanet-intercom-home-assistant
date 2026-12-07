@@ -120,7 +120,6 @@ class UfanetLastCallSensor(SensorEntity):
             return None
         return {
             "uuid": event.get("uuid"),
-            "camera_number": event.get("camera_number"),
             "timezone": event.get("timezone"),
             "address": event.get("address"),
             "porch": event.get("porch"),

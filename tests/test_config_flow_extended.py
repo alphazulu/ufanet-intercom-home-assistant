@@ -10,10 +10,12 @@ from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.ufanet_intercom.api import UfanetAuthError
+from custom_components.ufanet_intercom.firebase_config import UfanetFirebaseConfigError
 from custom_components.ufanet_intercom.const import (
     CALL_UPDATE_MODE_FCM,
     CONF_CALL_UPDATE_MODE,
     CONF_FCM_CONFIG_PATH,
+    CONF_EXPORT_DIRECT_MP4,
     CONF_PASSWORD,
     CONF_USERNAME,
     DOMAIN,
@@ -139,7 +141,8 @@ async def test_options_flow_shows_form(hass) -> None:
 
 
 @pytest.mark.asyncio
-async def test_options_flow_saves_valid_values(hass) -> None:
+@pytest.mark.parametrize("direct", [None, True])
+async def test_options_flow_saves_valid_values(hass, direct) -> None:
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="AB123",
@@ -153,12 +156,14 @@ async def test_options_flow_saves_valid_values(hass) -> None:
     values = {
         key: value
         for key, value in DEFAULT_OPTIONS.items()
-        if key != CONF_FCM_CONFIG_PATH
+        if key not in (CONF_FCM_CONFIG_PATH, CONF_EXPORT_DIRECT_MP4)
     }
+    if direct is not None:
+        values[CONF_EXPORT_DIRECT_MP4] = direct
     result = await hass.config_entries.options.async_configure(result["flow_id"], values)
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["data"] == DEFAULT_OPTIONS
+    assert result["data"] == {**DEFAULT_OPTIONS, CONF_EXPORT_DIRECT_MP4: bool(direct)}
 
 
 @pytest.mark.asyncio
@@ -208,7 +213,11 @@ async def test_options_flow_validates_fcm_config_before_saving(hass) -> None:
 
 
 @pytest.mark.asyncio
-async def test_options_flow_reports_missing_fcm_config(hass) -> None:
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [(FileNotFoundError, "fcm_config_not_found"), (UfanetFirebaseConfigError, "invalid_fcm_config")],
+)
+async def test_options_flow_reports_configuration_file_error(hass, error, reason) -> None:
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="AB123",
@@ -230,7 +239,7 @@ async def test_options_flow_reports_missing_fcm_config(hass) -> None:
     )
     with patch(
         "custom_components.ufanet_intercom.config_flow.async_load_firebase_config",
-        AsyncMock(side_effect=FileNotFoundError),
+        AsyncMock(side_effect=error),
     ):
         result = await hass.config_entries.options.async_configure(
             result["flow_id"],
@@ -239,4 +248,4 @@ async def test_options_flow_reports_missing_fcm_config(hass) -> None:
 
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "fcm"
-    assert result["errors"] == {"base": "fcm_config_not_found"}
+    assert result["errors"] == {"base": reason}

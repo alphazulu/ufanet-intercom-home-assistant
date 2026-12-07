@@ -9,7 +9,7 @@ Ufanet exposes two distinct access-sharing flows observed by this project: accep
 > administrator. Guest URLs and tokens are bearer-style credentials and are
 > never available to ordinary Home Assistant users through these services.
 
-> The v0.32.1 candidate does not change the provider contracts or their evidence
+> The v0.32.1 release does not change the provider contracts or their evidence
 > status. It hardens the Home Assistant boundary by making every public
 > guest/shared-access service administrator-only.
 

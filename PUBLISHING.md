@@ -26,6 +26,7 @@ The release self-check requires the same version in **all** release-facing locat
 - physical-keys extension cache-bust in `__init__.py`;
 - key-history extension cache-bust in `__init__.py`;
 - standalone private-camera extension cache-bust in `__init__.py`;
+- billing and notification cards' cache-bust in `__init__.py`;
 - authorized-devices extension cache-bust in `authorized_devices.py`;
 - the Lovelace resource URL documented in `README.md`;
 - the Lovelace resource URL documented in `README_RU.md`.
@@ -48,7 +49,7 @@ For state-changing features, distinguish three separate checks:
 
 Do not treat (1) or (2) alone as proof of (3). When the integration has a post-write read-back verification path, successful read-back is part of the release evidence rather than an optional diagnostic.
 
-## Published 0.32.0 baseline
+## Historical 0.32.0 release
 
 Version **v0.32.0** was published on 2026-09-15 after the release candidate passed the required live-validation gates, privacy/documentation review and exact-head CI. In addition to the v0.31.0 scope, it includes account-wide standalone UCAMS camera discovery, privacy-safe devices, live/snapshot entities, archive controls and services, motion events/timeline markers, MP4 export/library management and capability-driven Lovelace UI.
 
@@ -56,13 +57,15 @@ The release retained the documented boundaries: iOS actionable notification deli
 
 This baseline is historical context only. Future releases must repeat the same evidence, version-synchronization and explicit-approval process for their own target version and exact release SHA.
 
-## v0.32.1 hotfix candidate
+## Published v0.32.1 hotfix
 
-The current candidate addresses HACS review findings without changing the provider API contract: time zones are loaded asynchronously through Home Assistant before archive/call/motion conversion, and all guest/shared-access services are administrator-only. The backend permission test covers reading, creating, forgetting and revoking access credentials.
+Version **[v0.32.1](https://github.com/alphazulu/ufanet-intercom-home-assistant/releases/tag/v0.32.1)** was published on 2026-12-07. The release tag points to commit `96ce5fac1e970072c4413766c5d499af171c4dd4`, which passed Tests, both coverage gates, the standalone-module coverage floor, HACS/Hassfest and the release self-check. The hotfix addresses HACS review findings without changing the provider API contract: time zones are loaded asynchronously through Home Assistant before archive/call/motion conversion, and all guest/shared-access services are administrator-only. The backend permission test covers reading, creating, forgetting and revoking access credentials.
 
-Release preparation does not authorize tagging or publication. Tests, both coverage gates, the standalone-module coverage floor, HACS/Hassfest and the release self-check must succeed on the exact candidate SHA before separate publication approval.
+The [pre-publication draft](docs/releases/0.32.1-draft.md) is retained as a historical snapshot. Earlier live evidence remains scoped to its tested scenarios and account; publication of this hotfix does not establish a new live validation. Future release preparation still requires successful checks on the exact candidate SHA and separate publication approval.
 
 ## Live-validation gate
+
+After updating frontend files on a test Home Assistant instance, check the Lovelace resource registry for each changed module. Fetch the registered URLs and compare the served files with the build. Open the saved dashboard in a fresh browser session and exercise the changed controls against the live component.
 
 A green CI run is necessary but not sufficient for features that depend on real provider pushes or physical side effects. If the active development PR contains a `REQUIRED VALIDATION BEFORE ANY RELEASE` checklist, every item must be either:
 
@@ -77,7 +80,7 @@ The Android-observed delete-key endpoint remains outside release scope unless it
 
 ## Release
 
-For every release, use a SemVer tag matching `manifest.json` and publish a GitHub Release rather than only creating a tag. The current published baseline is **v0.32.0**. An Unreleased planning heading or draft release notes are not authorization to publish.
+For every release, use a SemVer tag matching `manifest.json` and publish a GitHub Release rather than only creating a tag. An Unreleased planning heading or draft release notes are not authorization to publish.
 
 Before tagging, verify that:
 
@@ -99,5 +102,7 @@ Merge, tag and GitHub Release are separate release actions. Do not perform them 
 For HACS custom-repository installation, users can add this repository as category **Integration**. A separate ZIP is optional for manual installers.
 
 ## HACS default listing
+
+As of 2026-12-07, [HACS default inclusion PR #10406](https://github.com/hacs/default/pull/10406) is open, not a draft and not merged. Its release and validation links point to v0.32.1. The earlier Changes requested review remains in the history; default inclusion is pending maintainer review. Custom-repository installation does not imply HACS default inclusion.
 
 If submitting to the HACS default repositories, verify the current HACS publication requirements, ensure HACS Action and Hassfest pass without ignored checks, publish a GitHub Release, and review branding/trademark requirements.

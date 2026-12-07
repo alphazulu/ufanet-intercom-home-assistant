@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
-from datetime import datetime
+import time
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -21,6 +23,8 @@ from custom_components.ufanet_intercom.image import (
     UfanetLastCallImage,
     UfanetPreviewFrameError,
     _async_extract_preview_frame,
+    _async_run_preview_ffmpeg,
+    _call_timestamp,
     _create_preview_memfd_sync,
     _preview_download_error_code,
     _preview_extract_error_code,
@@ -438,3 +442,162 @@ async def test_ffmpeg_failure_does_not_include_private_media_data() -> None:
 
     assert "secret" not in str(err.value)
     assert "media.example" not in str(err.value)
+
+
+def test_mpeg_transport_stream_signature_requires_three_sync_bytes():
+    payload = bytearray(377)
+    payload[0] = payload[188] = payload[376] = 0x47
+    assert _preview_payload_kind(payload) == "mpeg_ts"
+    payload[376] = 0
+    assert _preview_payload_kind(payload) == "unknown"
+
+
+@pytest.mark.parametrize("stage", ["download", "decode"])
+async def test_cancelled_image_load_clears_state_without_reporting_failure(hass, stage):
+    event = _call()
+    coordinator = MagicMock(data={"CAM-7": event}, last_update_success=True)
+    coordinator.async_add_listener.return_value = MagicMock()
+    api = MagicMock(async_get_call_preview=AsyncMock(return_value=b"fixture"))
+    entered = asyncio.Event()
+    status = MagicMock()
+    entity = UfanetLastCallImage(hass, coordinator, api, status, _skud())
+    entity.hass = hass
+    entity.async_write_ha_state = MagicMock()
+
+    async def pending(*_args):
+        entered.set()
+        await asyncio.Future()
+
+    if stage == "download":
+        api.async_get_call_preview = AsyncMock(side_effect=pending)
+    decoder = AsyncMock(side_effect=pending)
+    with (
+        patch("homeassistant.components.image.ImageEntity.async_added_to_hass", AsyncMock()),
+        patch("custom_components.ufanet_intercom.image._async_extract_preview_frame", decoder),
+    ):
+        await entity.async_added_to_hass()
+        coordinator.async_add_listener.assert_called_once_with(entity._handle_call_update)
+        await asyncio.wait_for(entered.wait(), 1)
+        task = entity._load_task
+        assert task is not None
+        entity._handle_call_update()
+        assert entity._load_task is task
+        entity._cancel_load_task()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert entity.available
+    assert entity._load_task is None
+    status.mark_cancelled.assert_called_with(7)
+    status.mark_failure.assert_not_called()
+
+
+async def test_image_metadata_and_retry_deadline_prevent_duplicate_download(hass):
+    event = _call()
+    coordinator = MagicMock(data={}, last_update_success=False)
+    api = MagicMock(async_get_call_preview=AsyncMock())
+    manager = MagicMock()
+    image = UfanetLastCallImage(hass, coordinator, api, manager, _skud())
+    image.hass = hass
+    image.async_write_ha_state = MagicMock()
+    assert not image.available
+    image._handle_call_update()
+    manager.set_preview_available.assert_called_with(7, False)
+    coordinator.data["CAM-7"] = {"uuid": event["uuid"]}
+    image._handle_call_update()
+    coordinator.data["CAM-7"] = event
+    image._last_attempted_uuid = event["uuid"]
+    image._last_attempt_at = time.monotonic()
+    image._handle_call_update()
+    assert image._load_task is None
+    api.async_get_call_preview.assert_not_awaited()
+
+
+async def test_successful_scheduled_load_clears_task_and_preserves_jpeg_on_same_call(hass):
+    event = _call()
+    coordinator = MagicMock(data={"CAM-7": event})
+    api = MagicMock(async_get_call_preview=AsyncMock(return_value=b"fixture"))
+    manager = MagicMock()
+    image = UfanetLastCallImage(hass, coordinator, api, manager, _skud())
+    image.hass = hass
+    image.async_write_ha_state = MagicMock()
+    with patch(
+        "custom_components.ufanet_intercom.image._async_extract_preview_frame",
+        AsyncMock(return_value=b"\xff\xd8image"),
+    ):
+        image._handle_call_update()
+        await image._load_task
+        image._handle_call_update()
+    assert image._load_task is None
+    assert image._loading_uuid is None
+    api.async_get_call_preview.assert_awaited_once()
+    assert await image.async_image() == b"\xff\xd8image"
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [(b"not a jpeg", "did not return a JPEG"), (b"\xff\xd8" + b"x" * 10, "size limit")],
+)
+async def test_ffmpeg_output_validation(payload, message):
+    process = MagicMock(returncode=0, communicate=AsyncMock(return_value=(payload, b"")))
+    with (
+        patch("custom_components.ufanet_intercom.image.asyncio.create_subprocess_exec", AsyncMock(return_value=process)),
+        patch("custom_components.ufanet_intercom.image.PREVIEW_FRAME_MAX_BYTES", 8),
+        pytest.raises(UfanetPreviewFrameError, match=message),
+    ):
+        await _async_run_preview_ffmpeg(1, seek_seconds=None)
+
+
+async def test_ffmpeg_timeout_and_missing_executable_are_reported_safely():
+    process = MagicMock(returncode=None)
+    process.communicate = AsyncMock(side_effect=[TimeoutError(), (b"", b"")])
+    with (
+        patch("custom_components.ufanet_intercom.image.asyncio.create_subprocess_exec", AsyncMock(return_value=process)),
+        pytest.raises(UfanetPreviewFrameError, match="timed out"),
+    ):
+        await _async_run_preview_ffmpeg(1, seek_seconds=None)
+    process.kill.assert_called_once()
+    with (
+        patch("custom_components.ufanet_intercom.image.asyncio.create_subprocess_exec", AsyncMock(side_effect=FileNotFoundError())),
+        pytest.raises(UfanetFfmpegUnavailableError),
+    ):
+        await _async_extract_preview_frame(b"fixture")
+
+
+async def test_preview_fails_gracefully_without_seekable_memory_storage(monkeypatch):
+    monkeypatch.delattr(os, "memfd_create")
+    with pytest.raises(UfanetPreviewFrameError, match="storage is unavailable"):
+        await _async_extract_preview_frame(b"fixture")
+
+
+def test_failed_preview_write_closes_private_descriptor(monkeypatch):
+    # Use a real anonymous fd, then simulate an incomplete filesystem write.
+    descriptor = os.memfd_create("fixture")
+    monkeypatch.setattr(os, "memfd_create", lambda *_args, **_kwargs: descriptor)
+    with patch("custom_components.ufanet_intercom.image.os.write", return_value=0):
+        with pytest.raises(OSError, match="unable to populate"):
+            _create_preview_memfd_sync(b"fixture")
+    with pytest.raises(OSError):
+        os.fstat(descriptor)
+
+
+@pytest.mark.parametrize("value", [None, "invalid", "2026-01-01T00:00:00"])
+def test_invalid_call_timestamp_uses_an_aware_clock_value(value):
+    before = datetime.now(timezone.utc)
+    assert before <= _call_timestamp(value) <= datetime.now(timezone.utc)
+
+
+async def test_missing_ffmpeg_does_not_permanently_suppress_image_retries(hass):
+    event = _call()
+    coordinator = MagicMock(data={"CAM-7": event})
+    api = MagicMock(async_get_call_preview=AsyncMock(return_value=b"fixture"))
+    status = MagicMock()
+    entity = UfanetLastCallImage(hass, coordinator, api, status, _skud())
+    with patch(
+        "custom_components.ufanet_intercom.image._async_extract_preview_frame",
+        AsyncMock(side_effect=UfanetFfmpegUnavailableError("fixture")),
+    ):
+        await entity._async_refresh_image(event["uuid"], event["preview_url"], event["called_at"])
+    assert entity._terminal_failure_uuid is None
+    status.mark_failure.assert_called_once_with(
+        7, "UfanetFfmpegUnavailableError", error_code="ffmpeg_unavailable", ffmpeg_available=False,
+    )

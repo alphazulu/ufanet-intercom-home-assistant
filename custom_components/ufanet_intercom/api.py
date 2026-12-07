@@ -37,6 +37,7 @@ CAMERA_FIELDS = [
     "streams_count",
 ]
 
+_SMARTMONEY_BASE_URL = "https://smartmoney.ufanet.ru"
 CALL_PREVIEW_MAX_BYTES = 32 * 1024 * 1024
 KEY_INTERCOM_PAGE_SIZE = 10
 KEY_PASSAGE_PAGE_SIZE = 25
@@ -256,21 +257,26 @@ class UfanetApi:
         params: dict[str, Any] | None = None,
         json_body: Any = None,
         retry_auth: bool = True,
+        base_url: str | None = None,
+        auth_failure_statuses: set[int] | None = None,
     ) -> Any:
         await self._ensure_ufanet_access()
+        rejected_token = self._access_token
         try:
             return await self._request_json(
                 method,
-                f"{self._ufanet_base_url}{path}",
+                f"{base_url or self._ufanet_base_url}{path}",
                 params=params,
                 json_body=json_body,
                 auth_kind="ufanet",
+                auth_failure_statuses=auth_failure_statuses,
             )
         except UfanetAuthError:
+            # A concurrent request may already have refreshed the rejected token.
+            if self._access_token == rejected_token:
+                self._access_token = None
             if not retry_auth:
                 raise
-            # Force a refresh/login regardless of the decoded exp value.
-            self._access_token = None
             await self._async_refresh_ufanet()
             return await self._async_ufanet_json(
                 method,
@@ -278,7 +284,29 @@ class UfanetApi:
                 params=params,
                 json_body=json_body,
                 retry_auth=False,
+                base_url=base_url,
+                auth_failure_statuses=auth_failure_statuses,
             )
+
+    async def async_get_billing_contracts(self) -> Any:
+        """Read the contracts and balances available to this Ufanet login."""
+        return await self._async_ufanet_json("GET", "/api/v0/contract/")
+
+    async def async_get_notifications(self, page: int) -> Any:
+        """Read a page of the Ufanet account notification inbox."""
+        return await self._async_ufanet_json(
+            "GET", "/api/v1/notifications/", params={"page": page}
+        )
+
+    async def async_get_billing_invoices(self, page: int) -> Any:
+        """Read one SmartMoney invoice page using the existing Ufanet JWT."""
+        return await self._async_ufanet_json(
+            "GET",
+            "/api/v1/invoices/",
+            params={"page": page},
+            base_url=_SMARTMONEY_BASE_URL,
+            auth_failure_statuses={401},
+        )
 
     async def async_get_skuds(self) -> list[dict[str, Any]]:
         """Return all directly assigned and shared SKUD/intercom objects."""
@@ -467,6 +495,7 @@ class UfanetApi:
             "GET",
             f"/api/v0/skud/shared/{int(skud_id)}/open/",
             params={"door": int(door)},
+            retry_auth=False,
         )
         if not isinstance(data, dict) or data.get("result") is not True:
             raise UfanetResponseError(f"Door open was not confirmed by the server: {data!r}")
@@ -508,16 +537,12 @@ class UfanetApi:
         body = await self._request_bytes(
             normalized_url,
             allow_redirects=False,
+            max_bytes=CALL_PREVIEW_MAX_BYTES,
         )
         if not body:
             raise UfanetCallPreviewError(
                 "empty_preview",
                 "Call preview is empty",
-            )
-        if len(body) > CALL_PREVIEW_MAX_BYTES:
-            raise UfanetCallPreviewError(
-                "size_limit",
-                "Call preview exceeds the in-memory size limit",
             )
         return body
 
@@ -541,6 +566,7 @@ class UfanetApi:
                 "os": 0,
                 "token_type": 0,
             },
+            retry_auth=False,
         )
 
     async def async_get_authorized_fcm_devices(self) -> list[dict[str, Any]]:
@@ -623,6 +649,7 @@ class UfanetApi:
             "POST",
             "/api/v4/fcm_device/logout_device/",
             json_body={"device_id": device_id},
+            retry_auth=False,
         )
 
     async def async_unregister_fcm_device(self, *, device_id: str) -> None:
@@ -631,6 +658,7 @@ class UfanetApi:
             "DELETE",
             "/api/v0/fcm/",
             json_body={"device_id": device_id},
+            retry_auth=False,
         )
 
     async def async_get_temporary_guest_links(self) -> list[dict[str, Any]]:
@@ -664,6 +692,7 @@ class UfanetApi:
                 "time": str(int(duration_minutes)),
                 "id": int(skud_id),
             },
+            retry_auth=False,
         )
         if not isinstance(data, dict):
             raise UfanetResponseError("Unexpected temporary guest-link create response")
@@ -692,6 +721,7 @@ class UfanetApi:
                 "token": token,
                 "id": int(skud_id),
             },
+            retry_auth=False,
         )
         if not isinstance(data, dict):
             raise UfanetResponseError("Unexpected temporary guest-link revoke response")
@@ -723,6 +753,7 @@ class UfanetApi:
             "POST",
             "/api/v4/token/shared/create_token/",
             json_body={"skud_id": int(skud_id)},
+            retry_auth=False,
         )
         if not isinstance(data, dict):
             raise UfanetResponseError("Unexpected guest-invite response")
@@ -753,6 +784,7 @@ class UfanetApi:
             "POST",
             "/api/v4/token/delete/",
             json_body={"contract_object_id": int(contract_object_id)},
+            retry_auth=False,
         )
         if not isinstance(data, dict):
             raise UfanetResponseError("Unexpected shared-access revoke response")
@@ -902,8 +934,9 @@ class UfanetApi:
         server. The Android application requests ``request=ranges`` with the
         archive token (token_r). Returned timestamps are Unix seconds.
         """
-        for attempt in range(2):
-            camera = await self.async_get_camera(camera_number, force=attempt > 0)
+        force = False
+        while True:
+            camera = await self.async_get_camera(camera_number, force=force)
             token = camera.get("token_r")
             server = camera.get("server") or {}
             domain = server.get("domain")
@@ -920,9 +953,10 @@ class UfanetApi:
                     auth_kind=None,
                 )
             except UfanetAuthError:
-                if attempt == 0:
-                    continue
-                raise
+                if force:
+                    raise
+                force = True
+                continue
 
             if isinstance(data, list):
                 data = data[0] if data else {}
@@ -946,8 +980,6 @@ class UfanetApi:
                     continue
                 ranges.append({"from": start, "duration": duration})
             return ranges
-
-        raise UfanetAuthError("Unable to refresh UCAMS archive token")
 
     async def async_get_archive_url(
         self,
@@ -980,8 +1012,6 @@ class UfanetApi:
 
         range_end = int(selected["from"]) + int(selected["duration"])
         effective_duration = min(duration, range_end - start)
-        if effective_duration <= 0:
-            raise UfanetResponseError("No recorded video is available at requested time")
 
         camera = await self.async_get_camera(camera_number)
         token = camera.get("token_r")
@@ -1012,6 +1042,40 @@ class UfanetApi:
             "token_expires_at": _jwt_exp(token),
         }
 
+
+    async def async_get_direct_mp4_url(
+        self, camera_number: str, *, start: int, duration: int, archive_url: str,
+    ) -> str:
+        """Resolve a private, interval-bound MP4 URL for a validated archive clip."""
+        try:
+            origin = urlsplit(archive_url)
+        except ValueError:
+            raise UfanetResponseError("UCAMS archive media origin is invalid") from None
+        if origin.scheme != "https" or not origin.hostname or origin.username is not None:
+            raise UfanetResponseError("UCAMS archive media origin is invalid")
+
+        data = await self._async_ucams_json(
+            "POST",
+            "/api/v0/cameras/this/",
+            json_body={
+                "fields": ["number", "token_d"],
+                "numbers": [camera_number],
+                "token_d_ttl": UCAMS_TOKEN_TTL,
+                "token_d_start": start,
+                "token_d_duration": duration,
+            },
+        )
+        try:
+            camera = data["results"][0]
+            number = str(camera["number"])
+            token = camera["token_d"]
+        except (IndexError, KeyError, TypeError):
+            raise UfanetResponseError("UCAMS did not return a download token") from None
+        if number != camera_number or not isinstance(token, str) or not token.strip():
+            raise UfanetResponseError("UCAMS did not return a usable download token for this camera")
+
+        path = f"/{quote(camera_number, safe='')}/archive-{start}-{duration}.mp4"
+        return urlunsplit(("https", origin.netloc, path, urlencode({"token": token}), ""))
 
     async def _request_json(
         self,
@@ -1069,6 +1133,7 @@ class UfanetApi:
         *,
         params: dict[str, Any] | None = None,
         allow_redirects: bool = True,
+        max_bytes: int | None = None,
     ) -> bytes:
         response: ClientResponse | None = None
         try:
@@ -1078,7 +1143,13 @@ class UfanetApi:
                     params=params,
                     allow_redirects=allow_redirects,
                 )
-                body = await response.read()
+                try:
+                    if response.status < 300:
+                        if max_bytes is None:
+                            return await response.read()
+                        return await _async_read_preview(response, max_bytes)
+                finally:
+                    response.release()
         except (TimeoutError, ClientError) as err:
             raise UfanetConnectionError(str(err)) from err
 
@@ -1086,9 +1157,21 @@ class UfanetApi:
             raise UfanetConnectionError("HTTP redirect blocked while fetching media")
         if response.status in (401, 403):
             raise UfanetAuthError(f"HTTP {response.status}")
-        if response.status >= 400:
-            raise UfanetConnectionError(f"HTTP {response.status} while fetching snapshot")
-        return body
+        raise UfanetConnectionError(f"HTTP {response.status} while fetching snapshot")
+
+
+async def _async_read_preview(response: ClientResponse, max_bytes: int) -> bytes:
+    def size_limit() -> UfanetCallPreviewError:
+        return UfanetCallPreviewError("size_limit", "Call preview exceeds the in-memory size limit")
+
+    if response.content_length is not None and response.content_length > max_bytes:
+        raise size_limit()
+    body = bytearray()
+    async for chunk in response.content.iter_chunked(64 * 1024):
+        if len(body) + len(chunk) > max_bytes:
+            raise size_limit()
+        body.extend(chunk)
+    return bytes(body)
 
 
 def _response_message(status: int, body: str) -> str:

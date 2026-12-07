@@ -8,20 +8,25 @@ from typing import Any
 
 import voluptuous as vol
 
+from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.const import ATTR_DEVICE_ID
-from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
+from .media_process import async_communicate
+
 from .analytics import (
     async_get_motion_capabilities,
     async_get_motion_timeline_events,
 )
+from .archive_download import async_try_direct_mp4
 from .api import UfanetApiError, UfanetResponseError
 from .const import (
     CONF_ARCHIVE_DEFAULT_DURATION,
     CONF_ARCHIVE_DEFAULT_STEP,
     CONF_EXPORT_AUTO_CLEANUP,
+    CONF_EXPORT_DIRECT_MP4,
     CONF_EXPORT_DEFAULT_DURATION,
     CONF_EXPORT_MAX_TOTAL_MB,
     CONF_EXPORT_RETENTION_DAYS,
@@ -37,6 +42,7 @@ from .const import (
     MAX_EXPORT_TOTAL_MB,
 )
 from .private_runtime import UfanetPrivateCameraRuntime
+from .service_permissions import register_device_service
 from .services import (
     _archive_days,
     _async_archive_export_location,
@@ -135,7 +141,10 @@ def _resolve_private_target(
     if not target_refs:
         raise ServiceValidationError("Selected device is not a standalone Ufanet camera")
 
-    for runtime in hass.data.get(DOMAIN, {}).values():
+    runtimes = hass.data.get(DOMAIN, {})
+    matches = []
+    for entry_id in device.config_entries:
+        runtime = runtimes.get(entry_id)
         if not isinstance(runtime, dict):
             continue
         manager = runtime.get("private_camera_runtime")
@@ -144,8 +153,12 @@ def _resolve_private_target(
         for target_ref in target_refs:
             camera = manager.camera_for_target(str(target_ref))
             if camera is not None:
-                return runtime, manager, str(target_ref), camera
+                matches.append((runtime, manager, str(target_ref), camera))
 
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        raise ServiceValidationError("Selected camera matches more than one Ufanet account")
     raise ServiceValidationError("Standalone Ufanet camera runtime is not available")
 
 
@@ -472,61 +485,63 @@ def async_setup_private_camera_services(hass: HomeAssistant) -> None:
             f"{int(archive['duration'])}s.mp4"
         )
         output_path = export_dir / filename
-        temporary_path = export_dir / f".{filename}.part.mp4"
-        await hass.async_add_executor_job(_unlink_if_exists_sync, temporary_path)
-
-        command = (
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-i",
-            str(archive["url"]),
-            "-t",
-            str(int(archive["duration"])),
-            "-map",
-            "0:v:0?",
-            "-map",
-            "0:a:0?",
-            "-c",
-            "copy",
-            "-movflags",
-            "+faststart",
-            "-avoid_negative_ts",
-            "make_zero",
-            str(temporary_path),
+        direct = bool(options.get(CONF_EXPORT_DIRECT_MP4)) and await async_try_direct_mp4(
+            hass, api, camera_number, archive, output_path
         )
-        process: asyncio.subprocess.Process | None = None
-        try:
-            process = await asyncio.create_subprocess_exec(
-                *command,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+        if not direct:
+            temporary_path = export_dir / f".{filename}.part.mp4"
+            await hass.async_add_executor_job(_unlink_if_exists_sync, temporary_path)
+
+            command = (
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-i",
+                str(archive["url"]),
+                "-t",
+                str(int(archive["duration"])),
+                "-map",
+                "0:v:0?",
+                "-map",
+                "0:a:0?",
+                "-c",
+                "copy",
+                "-movflags",
+                "+faststart",
+                "-avoid_negative_ts",
+                "make_zero",
+                str(temporary_path),
             )
-            timeout_seconds = max(90, min(900, int(archive["duration"]) * 2 + 60))
+            process: asyncio.subprocess.Process | None = None
             try:
-                await asyncio.wait_for(process.communicate(), timeout=timeout_seconds)
-            except TimeoutError as err:
-                process.kill()
-                await process.communicate()
-                raise HomeAssistantError("Standalone archive export timed out") from err
-            if process.returncode != 0:
-                raise HomeAssistantError("ffmpeg could not export the standalone Ufanet archive")
-            file_size = await hass.async_add_executor_job(
-                _file_size_if_exists_sync,
-                temporary_path,
-            )
-            if file_size is None or file_size <= 0:
-                raise HomeAssistantError("ffmpeg did not create a valid standalone archive MP4")
-            await hass.async_add_executor_job(temporary_path.replace, output_path)
-        except FileNotFoundError as err:
-            raise ServiceValidationError("ffmpeg executable was not found") from err
-        finally:
-            try:
-                await hass.async_add_executor_job(_unlink_if_exists_sync, temporary_path)
-            except OSError:
-                pass
+                process = await asyncio.create_subprocess_exec(
+                    *command,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                timeout_seconds = max(90, min(900, int(archive["duration"]) * 2 + 60))
+                try:
+                    await async_communicate(process, timeout_seconds)
+                except TimeoutError as err:
+                    raise HomeAssistantError("Standalone archive export timed out") from err
+                if process.returncode != 0:
+                    raise HomeAssistantError("ffmpeg could not export the standalone Ufanet archive")
+                file_size = await hass.async_add_executor_job(
+                    _file_size_if_exists_sync,
+                    temporary_path,
+                )
+                if file_size is None or file_size <= 0:
+                    raise HomeAssistantError("ffmpeg did not create a valid standalone archive MP4")
+                await hass.async_add_executor_job(temporary_path.replace, output_path)
+            except FileNotFoundError as err:
+                raise ServiceValidationError("ffmpeg executable was not found") from err
+            finally:
+                try:
+                    await hass.async_add_executor_job(_unlink_if_exists_sync, temporary_path)
+                except OSError:
+                    pass
 
         prefix = _camera_export_prefix(target_ref)
         if auto_cleanup:
@@ -573,6 +588,7 @@ def async_setup_private_camera_services(hass: HomeAssistant) -> None:
             "source": "manual",
             "event_ref": None,
             "existing": False,
+            "export_method": "direct" if direct else "ffmpeg",
             "cleanup": cleanup,
         }
 
@@ -677,11 +693,11 @@ def async_setup_private_camera_services(hass: HomeAssistant) -> None:
         (SERVICE_PRIVATE_GET_MOTION_EVENTS, async_get_motion_events, _DATE_SCHEMA),
         (SERVICE_PRIVATE_GET_CALL_EVENTS, async_get_call_events, _DATE_SCHEMA),
     )
+    mutations = {
+        SERVICE_PRIVATE_GET_ARCHIVE_DOWNLOAD_URL,
+        SERVICE_PRIVATE_DELETE_ARCHIVE_EXPORT,
+        SERVICE_PRIVATE_CLEANUP_ARCHIVE_EXPORTS,
+    }
     for service, handler, schema in registrations:
-        hass.services.async_register(
-            DOMAIN,
-            service,
-            handler,
-            schema=schema,
-            supports_response=SupportsResponse.ONLY,
-        )
+        permission = POLICY_CONTROL if service in mutations else POLICY_READ
+        register_device_service(hass, service, handler, schema, permission=permission)

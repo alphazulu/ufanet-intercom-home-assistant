@@ -3,7 +3,7 @@
 
   const CARD_TAG = "ufanet-intercom-card";
   const EXTENSION_MARK = Symbol.for("ufanet_intercom.physical_keys_card");
-  const ORIGINAL_TABS = ["live", "archive", "guests", "sessions", "diagnostics"];
+  const ORIGINAL_TABS = ["live", "archive", "guests", "sessions", "billing", "notifications", "diagnostics"];
   const KEY_TAB = "keys";
   const ENROLLMENT_SECONDS = 60;
 
@@ -39,6 +39,8 @@
 
     proto._physicalKeysSnapshot = null;
     proto._physicalKeysLoading = false;
+    proto._physicalKeyRenaming = false;
+    proto._physicalKeysRefreshQueued = false;
     proto._physicalKeyEnrollmentEntityId = null;
     proto._physicalKeyEnrollmentTimer = null;
     proto._physicalKeyEnrollmentDeadline = null;
@@ -53,18 +55,19 @@
     proto._setPhysicalKeyButtonsDisabled = function (disabled) {
       const refresh = this.shadowRoot?.getElementById("refresh-physical-keys");
       const add = this.shadowRoot?.getElementById("add-physical-key");
-      if (refresh) refresh.disabled = disabled;
+      const mutationDisabled = disabled || this._physicalKeyRenaming;
+      if (refresh) refresh.disabled = this._physicalKeysLoading;
       if (add) {
         const available =
           this._physicalKeyEnrollmentEntityId &&
           typeof this._entityAvailable === "function" &&
           this._entityAvailable(this._physicalKeyEnrollmentEntityId);
-        add.disabled = disabled || !available;
+        add.disabled = mutationDisabled || !available;
       }
       for (const button of this.shadowRoot?.querySelectorAll(
         ".physical-key-rename"
       ) || []) {
-        button.disabled = disabled;
+        button.disabled = mutationDisabled || !this._hass?.user?.is_admin;
       }
     };
 
@@ -102,6 +105,8 @@
       host.textContent = "";
       const snapshot = this._physicalKeysSnapshot;
       const keys = Array.isArray(snapshot?.keys) ? snapshot.keys : [];
+      const recordingNote = this.shadowRoot?.getElementById("physical-key-recording-note");
+      if (recordingNote) recordingNote.hidden = snapshot?.recordingSupported !== false;
 
       if (summary) {
         summary.textContent = snapshot
@@ -170,7 +175,12 @@
     };
 
     proto._refreshPhysicalKeys = async function (force = false) {
-      if (!this._deviceId || !this._hass || this._physicalKeysLoading) return;
+      if (!this._deviceId || !this._hass) return;
+      if (this._physicalKeysLoading) {
+        if (force) this._physicalKeysRefreshQueued = true;
+        return;
+      }
+      const revision = this._configurationRevision;
       if (this._physicalKeysSnapshot && !force) {
         this._renderPhysicalKeys();
         await this._resolvePhysicalKeyEnrollmentEntity();
@@ -179,7 +189,8 @@
 
       this._physicalKeysLoading = true;
       this._setPhysicalKeyButtonsDisabled(true);
-      this._setPhysicalKeyStatus("Загрузка физических ключей…", "info");
+      const showStatus = !this._physicalKeyRenaming;
+      if (showStatus) this._setPhysicalKeyStatus("Загрузка физических ключей…", "info");
 
       try {
         const response = await this._callResponseService("list_physical_keys", {
@@ -203,15 +214,24 @@
         this._physicalKeysSnapshot = {
           count: Number(response.count ?? keys.length),
           keys,
+          recordingSupported: response.recording_supported !== false,
         };
         this._renderPhysicalKeys();
-        this._setPhysicalKeyStatus("Список физических ключей обновлён", "ok");
+        if (showStatus) this._setPhysicalKeyStatus("Список физических ключей обновлён", "ok");
       } catch (err) {
-        this._setPhysicalKeyStatus(this._errorText(err), "error");
+        if (revision === this._configurationRevision && showStatus) {
+          this._setPhysicalKeyStatus(this._errorText(err), "error");
+        }
       } finally {
-        this._physicalKeysLoading = false;
-        await this._resolvePhysicalKeyEnrollmentEntity();
-        this._setPhysicalKeyButtonsDisabled(false);
+        if (revision === this._configurationRevision) {
+          this._physicalKeysLoading = false;
+          this._setPhysicalKeyButtonsDisabled(false);
+          void this._resolvePhysicalKeyEnrollmentEntity();
+          if (this._physicalKeysRefreshQueued) {
+            this._physicalKeysRefreshQueued = false;
+            await this._refreshPhysicalKeys(true);
+          }
+        }
       }
     };
 
@@ -219,8 +239,9 @@
       if (
         !item?.key_ref ||
         !this._deviceId ||
-        !this._hass ||
-        this._physicalKeysLoading
+        !this._hass?.user?.is_admin ||
+        this._physicalKeysLoading ||
+        this._physicalKeyRenaming
       ) {
         return;
       }
@@ -247,8 +268,9 @@
       );
       if (!confirmed) return;
 
-      this._physicalKeysLoading = true;
-      this._setPhysicalKeyButtonsDisabled(true);
+      const revision = this._configurationRevision;
+      this._physicalKeyRenaming = true;
+      this._setPhysicalKeyButtonsDisabled(false);
       this._setPhysicalKeyStatus(`Переименовываю ключ в «${newName}»…`, "info");
 
       try {
@@ -257,6 +279,7 @@
           key_ref: item.key_ref,
           new_name: newName,
         });
+        if (revision !== this._configurationRevision) return;
         if (response?.verified !== true || response?.name !== newName) {
           throw new Error("Home Assistant не подтвердил новое имя ключа");
         }
@@ -269,14 +292,22 @@
           "ok"
         );
       } catch (err) {
-        this._setPhysicalKeyStatus(this._errorText(err), "error");
-        this._physicalKeysLoading = false;
-        this._setPhysicalKeyButtonsDisabled(false);
+        if (revision === this._configurationRevision) {
+          const error = String(this._errorText(err));
+          const unconfirmed = error.includes("repeated inventory read-back");
+          this._setPhysicalKeyStatus(
+            unconfirmed ? "Уфанет не подтвердил новое имя. Можно обновить список ключей." : error,
+            unconfirmed ? "warning" : "error",
+          );
+        }
         return;
+      } finally {
+        if (revision === this._configurationRevision) {
+          this._physicalKeyRenaming = false;
+          this._setPhysicalKeyButtonsDisabled(this._physicalKeysLoading);
+        }
       }
 
-      this._physicalKeysLoading = false;
-      this._setPhysicalKeyButtonsDisabled(false);
       await this._refreshPhysicalKeys(true);
     };
 
@@ -308,7 +339,7 @@
     };
 
     proto._startPhysicalKeyEnrollment = async function () {
-      if (!this._deviceId || !this._hass || this._physicalKeysLoading) return;
+      if (!this._deviceId || !this._hass || this._physicalKeysLoading || this._physicalKeyRenaming) return;
 
       await this._resolvePhysicalKeyEnrollmentEntity();
       if (
@@ -396,6 +427,9 @@
           </div>
           <div class="physical-key-note">
             Показываются только пользовательское имя и дата добавления. Внутренние идентификаторы Ufanet не выводятся; операции используют непрозрачный key_ref.
+          </div>
+          <div id="physical-key-recording-note" class="physical-key-note" hidden>
+            Для этого домофона Уфанет не заявляет поддержку регистрации ключей.
           </div>
           <div id="physical-key-enrollment-status" class="physical-key-enrollment-status" hidden></div>
           <div id="physical-key-list" class="physical-key-list"></div>
@@ -557,6 +591,11 @@
     };
 
     proto.setConfig = function (config) {
+      this._clearPhysicalKeyHistory?.();
+      this._physicalKeysSnapshot = null;
+      this._physicalKeysLoading = false;
+      this._physicalKeysRefreshQueued = false;
+      this._physicalKeyRenaming = false;
       const result = originalSetConfig.call(this, config);
       if (config?.default_tab === KEY_TAB) {
         this._activeTab = KEY_TAB;

@@ -17,7 +17,7 @@ from .const import (
     EVENT_MOTION_ANALYTICS,
 )
 from .coordinator import UfanetCallCoordinator, UfanetCoordinator
-from .entity import device_info
+from .entity import device_info, intercom_ref
 from .key_coordinator import UfanetKeyPassageCoordinator
 from .private_entities import async_setup_private_event_entities
 
@@ -47,7 +47,7 @@ async def async_setup_entry(
 
     async_add_entities(
         [
-            UfanetIncomingCallEvent(call_coordinator, skud)
+            UfanetIncomingCallEvent(call_coordinator, skud, entry_id=entry.entry_id)
             for skud in coordinator.data.values()
             if skud.get("cctv_number")
         ]
@@ -67,7 +67,9 @@ async def async_setup_entry(
         added_passage_ids.update(new_ids)
         async_add_entities(
             [
-                UfanetKeyPassageEvent(passage_coordinator, coordinator.data[skud_id])
+                UfanetKeyPassageEvent(
+                    passage_coordinator, coordinator.data[skud_id], entry_id=entry.entry_id
+                )
                 for skud_id in new_ids
             ]
         )
@@ -98,6 +100,7 @@ async def async_setup_entry(
                     UfanetMotionAnalyticsEvent(
                         analytics_coordinator,
                         coordinator.data[skud_id],
+                        entry_id=entry.entry_id,
                     )
                     for skud_id in new_ids
                 ]
@@ -129,9 +132,12 @@ class UfanetIncomingCallEvent(EventEntity):
         self,
         coordinator: UfanetCallCoordinator,
         skud: dict[str, Any],
+        *,
+        entry_id: str = "",
     ) -> None:
         self.coordinator = coordinator
         self.skud_id = int(skud["id"])
+        self._intercom_ref = intercom_ref(self.skud_id, entry_id)
         self._attr_unique_id = f"{self.skud_id}_incoming_call_event"
         self._attr_device_info = device_info(skud)
 
@@ -147,7 +153,7 @@ class UfanetIncomingCallEvent(EventEntity):
 
     @callback
     def _async_handle_call(self, event: Event) -> None:
-        if event.data.get("skud_id") != self.skud_id:
+        if event.data.get("intercom_ref") != self._intercom_ref:
             return
         attributes = {
             field: event.data[field]
@@ -178,9 +184,12 @@ class UfanetKeyPassageEvent(EventEntity):
         self,
         coordinator: UfanetKeyPassageCoordinator,
         skud: dict[str, Any],
+        *,
+        entry_id: str = "",
     ) -> None:
         self.coordinator = coordinator
         self.skud_id = int(skud["id"])
+        self._intercom_ref = intercom_ref(self.skud_id, entry_id)
         self._attr_unique_id = f"{self.skud_id}_key_passage"
         self._attr_device_info = device_info(skud)
 
@@ -208,7 +217,7 @@ class UfanetKeyPassageEvent(EventEntity):
 
     @callback
     def _async_handle_passage(self, event: Event) -> None:
-        if event.data.get("skud_id") != self.skud_id:
+        if event.data.get("intercom_ref") != self._intercom_ref:
             return
         attributes = {
             field: event.data[field]
@@ -231,9 +240,12 @@ class UfanetMotionAnalyticsEvent(EventEntity):
         self,
         coordinator: UfanetMotionAnalyticsCoordinator,
         skud: dict[str, Any],
+        *,
+        entry_id: str = "",
     ) -> None:
         self.coordinator = coordinator
         self.skud_id = int(skud["id"])
+        self._intercom_ref = intercom_ref(self.skud_id, entry_id)
         self._attr_unique_id = f"{self.skud_id}_motion_analytics"
         self._attr_device_info = device_info(skud)
 
@@ -256,7 +268,7 @@ class UfanetMotionAnalyticsEvent(EventEntity):
 
     @callback
     def _async_handle_motion(self, event: Event) -> None:
-        if event.data.get("skud_id") != self.skud_id:
+        if event.data.get("intercom_ref") != self._intercom_ref:
             return
         attributes = (
             {"occurred_at": event.data["occurred_at"]}

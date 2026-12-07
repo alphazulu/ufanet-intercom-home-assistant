@@ -190,3 +190,14 @@ def test_resolve_target_and_contains_boundaries() -> None:
     assert UfanetArchiveController._resolve_target(ranges, 105, 1) == 105  # noqa: SLF001
     assert UfanetArchiveController._resolve_target(ranges, 111, 1) == 120  # noqa: SLF001
     assert UfanetArchiveController._resolve_target(ranges, 119, -1) == 109  # noqa: SLF001
+
+
+async def test_empty_archive_initializes_without_moving_from_initial_position():
+    api = MagicMock(async_get_camera=AsyncMock(return_value={}), async_get_archive_ranges=AsyncMock(return_value=[]))
+    controller = UfanetArchiveController(api, {"id": 7, "cctv_number": "fixture"})
+    initial = controller.position
+    await controller.async_initialize()
+    assert controller.ready
+    assert controller.position == initial
+    with pytest.raises(HomeAssistantError, match="No Ufanet archive ranges"):
+        await controller.async_go_latest()

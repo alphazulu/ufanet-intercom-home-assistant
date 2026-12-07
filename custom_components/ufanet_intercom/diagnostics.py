@@ -12,6 +12,9 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceEntry
 
 from .api import UfanetApi
+from .entity import intercom_ref
+from .services import _export_matches_camera, _intercom_export_prefixes
+
 from .const import (
     CALL_UPDATE_MODE_FCM,
     CONF_CALL_UPDATE_MODE,
@@ -189,7 +192,7 @@ def _last_call_image_state(
 def _safe_skud(skud: dict[str, Any]) -> dict[str, Any]:
     """Summarize an intercom without address/account/camera identifiers."""
     return {
-        "skud_id": skud.get("id"),
+        "intercom_ref": intercom_ref(skud["id"]) if skud.get("id") is not None else None,
         "role": skud.get("role"),
         "model": skud.get("model"),
         "scope": skud.get("scope"),
@@ -215,8 +218,6 @@ def _safe_camera(camera: dict[str, Any] | None) -> dict[str, Any] | None:
         "streams_count": camera.get("streams_count"),
         "server": {
             "vendor_name": server.get("vendor_name"),
-            "domain": server.get("domain"),
-            "screenshot_domain": server.get("screenshot_domain"),
         } if isinstance(server, dict) else None,
         "tariff": {
             "name": tariff.get("name"),
@@ -240,11 +241,7 @@ def _export_stats(hass: HomeAssistant, camera_number: str | None) -> dict[str, A
     if not export_dir.exists():
         return {"count": 0, "total_bytes": 0}
 
-    safe_camera = "".join(
-        ch if ch.isalnum() or ch in ("-", "_") else "_"
-        for ch in str(camera_number)
-    )
-    prefix = f"ufanet_{safe_camera}_"
+    prefixes = _intercom_export_prefixes(camera_number)
 
     count = 0
     total = 0
@@ -252,9 +249,7 @@ def _export_stats(hass: HomeAssistant, camera_number: str | None) -> dict[str, A
         for path in export_dir.iterdir():
             if (
                 path.is_file()
-                and path.name.startswith(prefix)
-                and path.name.endswith(".mp4")
-                and not path.name.startswith(".")
+                and _export_matches_camera(path.name, prefixes)
             ):
                 count += 1
                 total += path.stat().st_size

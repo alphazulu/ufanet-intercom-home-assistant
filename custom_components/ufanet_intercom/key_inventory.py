@@ -29,7 +29,7 @@ def _coerce_passage_key_id(value: Any) -> int:
         return value
     if isinstance(value, str):
         raw = value.strip()
-        if raw.isdigit():
+        if raw.isdecimal():
             return int(raw)
     raise UfanetResponseError("Key-passage response contains invalid fields")
 

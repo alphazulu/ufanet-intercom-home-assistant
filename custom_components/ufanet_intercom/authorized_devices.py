@@ -15,6 +15,7 @@ from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, Supp
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.service import async_register_admin_service
 
 from .api import UfanetApi, UfanetApiError, UfanetResponseError
 from .const import (
@@ -28,6 +29,8 @@ from .const import (
     SERVICE_UNREGISTER_OTHER_FCM_REGISTRATIONS,
 )
 from .fcm_sessions import (
+    EXPECTED_SESSION_REFS,
+    confirmed_session_targets,
     FcmSessionProtectionError,
     async_owned_fcm_device_ids_for_account,
     build_authorized_session_inventory,
@@ -39,7 +42,7 @@ _AUTHORIZED_DEVICES_CARD_PATH = (
     Path(__file__).parent / "frontend" / "ufanet-authorized-devices-card.js"
 )
 _AUTHORIZED_DEVICES_CARD_URL = "/ufanet_intercom/ufanet-authorized-devices-card.js"
-_AUTHORIZED_DEVICES_CARD_MODULE_URL = f"{_AUTHORIZED_DEVICES_CARD_URL}?v=0.32.1"
+_AUTHORIZED_DEVICES_CARD_MODULE_URL = f"{_AUTHORIZED_DEVICES_CARD_URL}?v=0.33.0"
 _FRONTEND_SETUP_GUARD = f"_{DOMAIN}_authorized_devices_frontend_setup"
 
 _REF = vol.All(cv.string, vol.Match(r"^[0-9a-f]{24}$"))
@@ -54,7 +57,7 @@ REVOKE_AUTH_SCHEMA = vol.Schema(
 REVOKE_OTHER_AUTH_SCHEMA = vol.Schema(
     {
         vol.Required(ATTR_DEVICE_ID): cv.string,
-        vol.Required("expected_count"): vol.All(vol.Coerce(int), vol.Range(min=1)),
+        vol.Required("expected_refs"): EXPECTED_SESSION_REFS,
         vol.Required("confirm"): vol.In([True]),
     }
 )
@@ -68,7 +71,7 @@ UNREGISTER_FCM_SCHEMA = vol.Schema(
 UNREGISTER_OTHER_FCM_SCHEMA = vol.Schema(
     {
         vol.Required(ATTR_DEVICE_ID): cv.string,
-        vol.Required("expected_count"): vol.All(vol.Coerce(int), vol.Range(min=1)),
+        vol.Required("expected_refs"): EXPECTED_SESSION_REFS,
         vol.Required("confirm"): vol.In([True]),
     }
 )
@@ -252,12 +255,7 @@ def async_setup_authorized_device_services(hass: HomeAssistant) -> None:
         call: ServiceCall,
     ) -> ServiceResponse:
         api, entry, inventory = await _authorized_inventory(hass, call)
-        targets = [row for row in inventory if not row["public"]["protected"]]
-        expected_count = int(call.data["expected_count"])
-        if len(targets) != expected_count:
-            raise ServiceValidationError(
-                "Revocable authorized-device count changed; refresh the list and confirm again"
-            )
+        targets = confirmed_session_targets(inventory, call.data["expected_refs"])
 
         target_ids = {row["device_id"] for row in targets}
         revoked_count = 0
@@ -351,12 +349,7 @@ def async_setup_authorized_device_services(hass: HomeAssistant) -> None:
         call: ServiceCall,
     ) -> ServiceResponse:
         api, _entry, inventory = await _authorized_inventory(hass, call)
-        targets = [row for row in inventory if not row["public"]["protected"]]
-        expected_count = int(call.data["expected_count"])
-        if len(targets) != expected_count:
-            raise ServiceValidationError(
-                "Removable FCM registration count changed; refresh the list and confirm again"
-            )
+        targets = confirmed_session_targets(inventory, call.data["expected_refs"])
 
         target_ids = {row["device_id"] for row in targets}
         removed_count = 0
@@ -414,7 +407,8 @@ def async_setup_authorized_device_services(hass: HomeAssistant) -> None:
     for service, handler, schema in registrations:
         if hass.services.has_service(DOMAIN, service):
             continue
-        hass.services.async_register(
+        async_register_admin_service(
+            hass,
             DOMAIN,
             service,
             handler,

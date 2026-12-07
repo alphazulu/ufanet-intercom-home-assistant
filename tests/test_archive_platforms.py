@@ -274,3 +274,65 @@ async def test_intercom_archive_controls_delegate_values() -> None:
     controller.async_set_step.assert_awaited_once_with(90)
     assert duration.native_value == 300.0
     assert step.native_value == 60.0
+
+
+async def test_camera_and_control_entities_register_update_listeners(hass):
+    coordinator = MagicMock(last_update_success=True, data={7: _skud()})
+    unsubscribe_coordinator = MagicMock()
+    coordinator.async_add_listener.return_value = unsubscribe_coordinator
+    controller = _controller()
+    unsubscribe_controller = MagicMock()
+    controller.async_add_listener.return_value = unsubscribe_controller
+    live = UfanetIntercomCamera(coordinator, MagicMock(), _skud())
+    archive = UfanetArchiveCamera(coordinator, controller, _skud())
+    date = UfanetArchiveDateTime(controller, _skud())
+    duration = UfanetArchiveDuration(controller, _skud())
+    step = UfanetArchiveStep(controller, _skud())
+    relay = UfanetOpenDoorButton(coordinator, MagicMock(), _skud(), 1, None)
+    enroll = UfanetPhysicalKeyEnrollmentButton(coordinator, MagicMock(), _skud())
+
+    entities = (live, archive, date, duration, step, relay, enroll)
+    with patch("homeassistant.components.camera.Camera.async_added_to_hass", AsyncMock()):
+        for entity in entities:
+            entity.async_on_remove = MagicMock()
+            await entity.async_added_to_hass()
+    assert coordinator.async_add_listener.call_count == 4
+    assert controller.async_add_listener.call_count == 4
+    archive.hass = hass
+    archive.async_write_ha_state = MagicMock()
+    archive.async_update_token = MagicMock()
+    archive._handle_archive_change()
+    controller.async_get_stream_url.assert_not_awaited()
+    archive.stream = MagicMock()
+    archive._handle_archive_change()
+    await hass.async_block_till_done()
+    archive.stream.update_source.assert_called_once_with("https://archive")
+    archive.stream = None
+    await archive._async_update_stream_source()
+    assert archive.async_update_token.call_count == 2
+
+    coordinator.last_update_success = False
+    assert not archive.available
+    for entity in entities:
+        for registered in entity.async_on_remove.call_args_list:
+            registered.args[0]()
+    assert unsubscribe_coordinator.call_count == 4
+    assert unsubscribe_controller.call_count == 4
+
+
+async def test_platform_without_archive_or_key_capability_adds_only_live_entities(hass):
+    entry = SimpleNamespace(entry_id="fixture")
+    hass.data[DOMAIN] = {
+        entry.entry_id: {
+            "coordinator": SimpleNamespace(data={7: _skud()}),
+            "api": MagicMock(),
+            "archive_controllers": {404: _controller()},
+        }
+    }
+    cameras = []
+    buttons = []
+    with patch("custom_components.ufanet_intercom.button.async_setup_authorized_device_services"):
+        await async_setup_camera_entry(hass, entry, cameras.extend)
+        await async_setup_button_entry(hass, entry, buttons.extend)
+    assert [type(entity) for entity in cameras] == [UfanetIntercomCamera]
+    assert [type(entity) for entity in buttons] == [UfanetOpenDoorButton]

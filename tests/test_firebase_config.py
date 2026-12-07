@@ -125,3 +125,32 @@ async def test_async_load_resolves_and_reads_in_executor(
         str(tmp_path),
         "ufanet_intercom/firebase_config.json",
     )
+
+
+def test_resolve_rejects_empty_and_accepts_absolute_in_config(tmp_path):
+    with pytest.raises(UfanetFirebaseConfigError, match="empty"):
+        resolve_firebase_config_path(tmp_path, " ")
+    absolute = tmp_path / "firebase.json"
+    assert resolve_firebase_config_path(tmp_path, str(absolute)) == absolute
+
+
+@pytest.mark.parametrize(("payload", "message"), [([], "JSON object"), ({"firebase": []}, "no firebase object")])
+def test_load_rejects_non_object_configuration(tmp_path, payload, message):
+    path = tmp_path / "firebase.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(UfanetFirebaseConfigError, match=message):
+        load_firebase_config(path)
+
+
+def test_load_handles_missing_file_and_filesystem_error(tmp_path, monkeypatch):
+    path = tmp_path / "firebase.json"
+    with pytest.raises(FileNotFoundError):
+        load_firebase_config(path)
+
+    def stat_error(*args, **kwargs):
+        raise PermissionError("fixture permission")
+
+    monkeypatch.setattr(Path, "stat", stat_error)
+    with pytest.raises(UfanetFirebaseConfigError, match="inspect"):
+        load_firebase_config(path)
+    monkeypatch.undo()

@@ -44,6 +44,7 @@
     proto._physicalKeyHistoryPage = 0;
     proto._physicalKeyHistoryHasMore = false;
     proto._physicalKeyHistoryLoading = false;
+    proto._physicalKeyHistoryRevision = 0;
 
     proto._setPhysicalKeyHistoryStatus = function (message, type = "info") {
       const status = this.shadowRoot?.getElementById("physical-key-history-status");
@@ -69,6 +70,7 @@
     };
 
     proto._clearPhysicalKeyHistory = function (hide = true) {
+      this._physicalKeyHistoryRevision += 1;
       this._physicalKeyHistorySelection = null;
       this._physicalKeyHistoryRows = [];
       this._physicalKeyHistoryPage = 0;
@@ -113,7 +115,7 @@
       if (!this._physicalKeyHistoryRows.length && !this._physicalKeyHistoryLoading) {
         const empty = document.createElement("div");
         empty.className = "physical-key-history-empty";
-        empty.textContent = "Проходов для выбранного ключа нет.";
+        empty.textContent = selected.key_ref ? "Проходов для выбранного ключа нет." : "Проходов нет.";
         list.appendChild(empty);
       } else {
         for (const item of this._physicalKeyHistoryRows) {
@@ -127,7 +129,8 @@
 
           const text = document.createElement("div");
           text.className = "physical-key-history-time";
-          text.textContent = formatPassageAt(item.occurred_at);
+          const time = formatPassageAt(item.occurred_at);
+          text.textContent = item.name ? `${time} · ${item.name}` : time;
           text.title = item.occurred_at;
 
           row.append(icon, text);
@@ -141,7 +144,7 @@
     proto._loadPhysicalKeyHistory = async function (reset = true) {
       const selected = this._physicalKeyHistorySelection;
       if (
-        !selected?.key_ref ||
+        !selected ||
         !this._deviceId ||
         !this._hass ||
         this._physicalKeyHistoryLoading
@@ -150,6 +153,7 @@
       }
 
       const page = reset ? 0 : this._physicalKeyHistoryPage + 1;
+      const revision = ++this._physicalKeyHistoryRevision;
       this._physicalKeyHistoryLoading = true;
       if (reset) {
         this._physicalKeyHistoryRows = [];
@@ -164,17 +168,16 @@
       this._setPhysicalKeyHistoryButtons();
 
       try {
-        const response = await this._callResponseService("get_physical_key_passages", {
-          device_id: this._deviceId,
-          key_ref: selected.key_ref,
-          page,
-        });
+        const request = { device_id: this._deviceId, page };
+        if (selected.key_ref) request.key_ref = selected.key_ref;
+        const response = await this._callResponseService("get_physical_key_passages", request);
+        if (revision !== this._physicalKeyHistoryRevision) return;
         if (
           !response ||
           response.key_ref !== selected.key_ref ||
           !Array.isArray(response.passages)
         ) {
-          throw new Error("Сервис не вернул историю выбранного ключа");
+          throw new Error("Сервис не вернул историю проходов");
         }
 
         const rows = response.passages.filter(
@@ -201,34 +204,34 @@
           rows.length
             ? "История проходов обновлена"
             : reset
-              ? "Для выбранного ключа проходы не найдены"
+              ? "Проходы не найдены"
               : "Дополнительных проходов нет",
           "ok"
         );
       } catch (err) {
-        this._physicalKeyHistoryHasMore = false;
-        this._setPhysicalKeyHistoryStatus(this._errorText(err), "error");
+        if (revision === this._physicalKeyHistoryRevision) {
+          this._physicalKeyHistoryHasMore = false;
+          this._setPhysicalKeyHistoryStatus(this._errorText(err), "error");
+        }
       } finally {
-        this._physicalKeyHistoryLoading = false;
-        this._renderPhysicalKeyHistory();
+        if (revision === this._physicalKeyHistoryRevision) {
+          this._physicalKeyHistoryLoading = false;
+          this._renderPhysicalKeyHistory();
+        }
       }
     };
 
-    proto._selectPhysicalKeyForHistory = function (item) {
-      if (!item?.key_ref) return;
-      const same = this._physicalKeyHistorySelection?.key_ref === item.key_ref;
+    proto._selectPhysicalKeyForHistory = function (item = null) {
+      const keyRef = item?.key_ref ?? null;
+      if (this._physicalKeyHistorySelection?.key_ref === keyRef &&
+          (this._physicalKeyHistoryLoading || this._physicalKeyHistoryRows.length)) return;
+      this._clearPhysicalKeyHistory();
       this._physicalKeyHistorySelection = {
-        key_ref: item.key_ref,
-        name: String(item.name || "Физический ключ"),
+        key_ref: keyRef,
+        name: keyRef ? String(item.name || "Физический ключ") : "Все ключи",
       };
-      this._physicalKeyHistoryRows = [];
-      this._physicalKeyHistoryPage = 0;
-      this._physicalKeyHistoryHasMore = false;
       this._renderPhysicalKeys();
-      this._renderPhysicalKeyHistory();
-      if (!same || !this._physicalKeyHistoryRows.length) {
-        void this._loadPhysicalKeyHistory(true);
-      }
+      void this._loadPhysicalKeyHistory(true);
     };
 
     proto._decoratePhysicalKeyRowsForHistory = function () {
@@ -239,7 +242,7 @@
       );
 
       if (
-        this._physicalKeyHistorySelection &&
+        this._physicalKeyHistorySelection?.key_ref &&
         !keys.some(
           (item) => item?.key_ref === this._physicalKeyHistorySelection.key_ref
         )
@@ -250,11 +253,13 @@
       rows.forEach((row, index) => {
         const item = keys[index];
         if (!item?.key_ref) return;
+        const alreadyBound = row.classList.contains("physical-key-history-selectable");
         row.classList.add("physical-key-history-selectable");
         row.dataset.historySelected = String(
           this._physicalKeyHistorySelection?.key_ref === item.key_ref
         );
         row.title = "Нажмите, чтобы показать историю проходов этого ключа";
+        if (alreadyBound) return;
         row.addEventListener("click", (event) => {
           if (event.target?.closest?.(".physical-key-rename")) return;
           this._selectPhysicalKeyForHistory(item);
@@ -281,6 +286,14 @@
         return;
       }
 
+      const all = document.createElement("button");
+      all.type = "button";
+      all.id = "all-physical-key-passages";
+      all.className = "small-button";
+      all.textContent = "Все проходы";
+      all.addEventListener("click", () => this._selectPhysicalKeyForHistory());
+      panel.querySelector(".physical-key-toolbar-actions")?.prepend(all);
+
       const section = document.createElement("section");
       section.id = "physical-key-history-section";
       section.className = "physical-key-history-section";
@@ -295,9 +308,6 @@
             <button id="refresh-physical-key-history" class="small-button" type="button">Обновить историю</button>
             <button id="more-physical-key-history" class="small-button" type="button" hidden>Показать ещё</button>
           </div>
-        </div>
-        <div class="physical-key-history-note">
-          Показывается только время прохода выбранного ключа. Служебные идентификаторы Ufanet не выводятся.
         </div>
         <div id="physical-key-history-list" class="physical-key-history-list"></div>
         <div id="physical-key-history-status" class="physical-key-history-status">Готово</div>
@@ -344,8 +354,7 @@
             font-size: 15px;
             font-weight: 600;
           }
-          .physical-key-history-summary,
-          .physical-key-history-note {
+          .physical-key-history-summary {
             color: var(--secondary-text-color);
             font-size: 12px;
           }
@@ -353,10 +362,6 @@
             display: flex;
             gap: 8px;
             flex-wrap: wrap;
-          }
-          .physical-key-history-note {
-            margin-bottom: 10px;
-            line-height: 1.45;
           }
           .physical-key-history-list {
             display: grid;
@@ -416,7 +421,7 @@
     };
 
     proto.disconnectedCallback = function (...args) {
-      this._physicalKeyHistoryLoading = false;
+      this._clearPhysicalKeyHistory();
       return originalDisconnectedCallback?.apply(this, args);
     };
 
