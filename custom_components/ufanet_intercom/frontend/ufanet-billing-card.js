@@ -15,6 +15,8 @@
       noContracts: "Уфанет не вернул договоры.",
       contractsUnavailable: "Данные о договорах недоступны.",
       invoices: "Счета",
+      lastCheck: "Проверено автоматически",
+      noCheck: "Автопроверка ещё не выполнена",
       noInvoices: "На этой странице счетов нет.",
       invoicesUnavailable: "Данные о счетах недоступны.",
       invoice: "Счёт",
@@ -46,6 +48,8 @@
       noContracts: "Ufanet returned no contracts.",
       contractsUnavailable: "Contract information is unavailable.",
       invoices: "Invoices",
+      lastCheck: "Last automatic check",
+      noCheck: "Automatic check pending",
       noInvoices: "There are no invoices on this page.",
       invoicesUnavailable: "Invoices are unavailable.",
       invoice: "Invoice",
@@ -241,6 +245,11 @@
     }
 
     _renderBilling(main, data, text, language) {
+      const lastCheck = data.last_success && new Intl.DateTimeFormat(
+        language, { dateStyle: "medium", timeStyle: "short" },
+      ).format(new Date(data.last_success));
+      element(main, "small", lastCheck ? `${text.lastCheck} ${lastCheck}` : text.noCheck);
+
       const money = new Intl.NumberFormat(language, { style: "currency", currency: "RUB" });
       const formatMoney = (value) => value !== null && Number.isFinite(Number(value))
         ? money.format(value) : text.unavailable;

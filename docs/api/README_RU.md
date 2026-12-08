@@ -28,6 +28,7 @@
    - авторизация по договору и обновление токена;
    - поиск домофонов/SKUD и управление открытием двери;
    - история звонков;
+   - баланс договоров и журнал уведомлений, счета через отдельный сервер SmartMoney;
    - гостевой и совместный доступ;
    - регистрация FCM и управление безопасностью авторизованных сессий;
    - Confirmed capability/непустой inventory/history физических ключей, selected-key фильтрация истории и rename, плюс live-confirmed enrollment/real FCM completion.
@@ -71,6 +72,7 @@ UCAMS bearer token
 - [Аналитические события камер UCAMS](analytics_RU.md)
 - [Видеоархив](archive_RU.md)
 - [Звонки и история](calls_RU.md)
+- [Счета и уведомления аккаунта](account_RU.md)
 - [Физические ключи и журнал проходов](keys_RU.md) — Confirmed непустой inventory/history, приватный `external_id` selector истории, controlled rename и live-confirmed enrollment/real FCM completion. Проверенные provider identifiers не выдаются за номер, нанесённый на физический ключ.
 - [FCM / push-уведомления](fcm_RU.md)
 - [Гостевой и совместный доступ](guests_RU.md)

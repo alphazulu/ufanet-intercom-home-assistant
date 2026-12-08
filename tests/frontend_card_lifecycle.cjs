@@ -19,8 +19,8 @@ const context = {
 };
 vm.runInNewContext(source, context);
 
-function createCard() {
-  const Card = registry.get("ufanet-archive-card");
+function createCard(tag = "ufanet-archive-card") {
+  const Card = registry.get(tag);
   Card.prototype.attachShadow = function () {
     this.shadowRoot = {
       getElementById: () => null,
@@ -58,6 +58,86 @@ async function main() {
   await card._initialize();
   assert.equal(card._initialized, true);
   assert.equal(tab, "live");
+
+  const intercom = createCard("ufanet-intercom-card");
+  let liveStarts = 0;
+  intercom._ensureLiveCard = async () => { liveStarts += 1; };
+  intercom._loadIntegrationSettings = async () => {};
+  intercom._resolveLiveEntity = async () => {};
+  intercom._hass = {};
+  intercom.setConfig({ device_id: "intercom" });
+  assert.match(intercom.shadowRoot.innerHTML, /id="more-tabs"[^>]*>\s*.*id="tab-sessions"/s);
+  assert.equal(intercom._activeTab, "live");
+  assert.equal(intercom.constructor.getStubConfig().default_tab, "live");
+  assert.equal(liveStarts, 0, "wait for an incoming archive link before starting LIVE");
+  await intercom._initialize();
+  assert.equal(liveStarts, 1);
+  intercom.setConfig({ device_id: "intercom", default_tab: "archive" });
+  assert.equal(intercom._activeTab, "archive", "preserve the dashboard's explicit tab");
+  assert.equal(card.constructor.getStubConfig().default_tab, "archive");
+  assert.equal(liveStarts, 1);
+
+  const moreItem = {};
+  const moreMenu = { hidden: false, contains: (element) => element === moreItem };
+  const moreAttributes = {};
+  const moreLabel = {};
+  let moreSelected = false;
+  const moreTrigger = {
+    setAttribute: (name, value) => { moreAttributes[name] = value; },
+    classList: { toggle: (_, active) => { moreSelected = active; } },
+    focus: () => { intercom.shadowRoot.activeElement = moreTrigger; },
+  };
+  intercom.shadowRoot.activeElement = moreItem;
+  intercom.shadowRoot.getElementById = (id) => ({
+    "more-tabs": moreMenu,
+    "more-tabs-trigger": moreTrigger,
+    "more-tabs-label": moreLabel,
+  })[id];
+  intercom._setActiveTab("billing", false);
+  assert.equal(moreLabel.textContent, "Счета");
+  assert.equal(moreSelected, true);
+  assert.equal(moreMenu.hidden, true);
+  assert.equal(moreAttributes["aria-expanded"], "false");
+  assert.equal(intercom.shadowRoot.activeElement, moreTrigger);
+  intercom._setDisclosureOpen("more-tabs", true);
+  assert.equal(moreMenu.hidden, false);
+  assert.equal(moreAttributes["aria-expanded"], "true");
+
+  const liveProtocol = createCard();
+  liveProtocol._liveEntityId = "camera.fixture";
+  liveProtocol._activeTab = "live";
+  const protocolLabel = {};
+  const protocolSelect = {};
+  const protocolState = { attributes: { live_protocol: "hls" } };
+  liveProtocol.shadowRoot.getElementById = (id) => ({
+    "live-protocol-control": protocolLabel, "live-protocol": protocolSelect,
+  })[id];
+  let refreshed = 0;
+  liveProtocol._refreshLivePanel = async () => { refreshed += 1; };
+  let finishSwitch;
+  liveProtocol._hass = {
+    states: { "camera.fixture": protocolState },
+    callWS: (request) => {
+      assert.equal(request.service, "set_live_protocol");
+      assert.equal(request.service_data.entity_id, "camera.fixture");
+      assert.equal(request.service_data.protocol, "rtsp");
+      return new Promise((resolve) => { finishSwitch = resolve; });
+    },
+  };
+  liveProtocol._renderLiveProtocol();
+  assert.equal(protocolLabel.hidden, false);
+  assert.equal(protocolSelect.value, "hls");
+  const changing = liveProtocol._setLiveProtocol("rtsp");
+  assert.equal(protocolSelect.disabled, true);
+  protocolState.attributes.live_protocol = "rtsp";
+  finishSwitch();
+  await changing;
+  assert.equal(protocolSelect.disabled, false);
+  assert.equal(protocolSelect.value, "rtsp");
+  assert.equal(refreshed, 1);
+  protocolState.attributes = {};
+  liveProtocol._renderLiveProtocol();
+  assert.equal(protocolLabel.hidden, true);
 
   const linked = createCard();
   linked._deviceId = "fixture";
@@ -159,6 +239,44 @@ async function main() {
   assert.equal(physical._physicalKeysSnapshot.keys[0].name, "New", "old read cannot win after rename");
   assert.equal(refresh.disabled, false);
   assert.equal(rename.disabled, false);
+
+  const authorizedSource = fs.readFileSync(
+    path.join(path.dirname(process.argv[2]), "ufanet-authorized-devices-card.js"), "utf8",
+  );
+  const extensionErrors = [];
+  let retries = 0;
+  context.console = { error: (...args) => extensionErrors.push(args) };
+  context.setTimeout = (callback) => {
+    retries += 1;
+    callback();
+  };
+  vm.runInNewContext(authorizedSource, context);
+  await new Promise((resolve) => setImmediate(resolve));
+  vm.runInNewContext(authorizedSource, context);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(retries, 0, "legacy and current resources can load the same extension");
+  assert.deepEqual(extensionErrors, []);
+
+  const billingSource = fs.readFileSync(
+    path.join(path.dirname(process.argv[2]), "ufanet-billing-card.js"), "utf8",
+  );
+  const makeElement = () => ({
+    children: [],
+    append(child) { this.children.push(child); },
+  });
+  context.document.createElement = makeElement;
+  vm.runInNewContext(billingSource, context);
+  const BillingCard = registry.get("ufanet-billing-card");
+  const billingData = { contracts: [], invoices: [], payment_portal: "https://example.test/" };
+  const billingText = { lastCheck: "Last automatic check", noCheck: "Automatic check pending" };
+  const unverifiedBills = makeElement();
+  BillingCard.prototype._renderBilling(unverifiedBills, billingData, billingText, "en");
+  assert.equal(unverifiedBills.children[0].textContent, "Automatic check pending");
+  const verifiedBills = makeElement();
+  BillingCard.prototype._renderBilling(
+    verifiedBills, { ...billingData, last_success: "2026-01-02T03:04:05+00:00" }, billingText, "en",
+  );
+  assert.match(verifiedBills.children[0].textContent, /^Last automatic check .*2026/);
 }
 
 main().catch((error) => {

@@ -83,6 +83,18 @@ Content-Type: application/json
 
 15 сентября 2026 года draft-путь Home Assistant был live-проверен: discovery, live HLS, JPEG-снимки, навигация по архиву, motion timeline/events, MP4 export/library и полный рестарт Home Assistant прошли без замечаний. Это подтверждает работу интеграции на протестированном аккаунте, но не превращает закрытый API в гарантированный публичный контракт.
 
+## Прямой эфир по RTSP
+
+В режиме RTSP переключатель «Трансляция без задержки» в Android 4.4.0
+использует такой адрес. В Home Assistant этот протокол можно выбрать
+отдельно для прямого эфира каждой камеры.
+
+```text
+rtsp://<MEDIA_SERVER>/<CAMERA_NUMBER>?token=<TOKEN_L>&tracks=v1a1
+```
+
+RTSP использует тот же токен прямого эфира UCAMS и тот же видеотрек, что и HLS.
+
 ## Live HLS
 
 **Статус: Confirmed**

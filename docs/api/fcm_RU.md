@@ -34,7 +34,7 @@ Headless FCM transport и путь `reason=sip` имеют статус **Confir
 
 Для совместимости с `firebase-messaging` 0.4.5 компонент извлекает `dh` из `Crypto-Key` и `salt` из `Encryption`, затем добавляет недостающие символы заполнения Base64URL. Пакеты с повреждёнными заголовками или шифротекстом пропускаются, сохраняя соединение для следующих уведомлений.
 
-Push `reason=online` и `reason=archive` могут создать событие Home Assistant `ufanet_intercom_camera_notification`. Компонент сопоставляет номер камеры только с доступными устройствами данной записи интеграции. Событие содержит HA `device_id`, режим `view` и `event_epoch` в секундах. Ссылка Companion формируется из пути панели в настройках blueprint.
+Push с причиной `online` или `archive` может создать событие Home Assistant `ufanet_intercom_camera_notification`. Интеграция сопоставляет камеру с устройствами соответствующей записи интеграции. Событие содержит `device_id` Home Assistant, режим `view` и `event_epoch` в секундах. Для перехода к записи требуется корректное время. Шаблон формирует ссылку для Companion из указанного пути панели. [Уведомления камер](../notifications_RU.md#уведомления-камер)
 
 ## Firebase client configuration
 

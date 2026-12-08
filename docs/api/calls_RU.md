@@ -70,6 +70,18 @@ Recorder-backed attributes или automation payload.
 
 **Статус: поведение интеграции, не требование API.**
 
+## Сценарии звонков в Android
+
+В Android 4.4.0 обычный обработчик звонка запускает SIP-сессию по данным
+входящего уведомления и ждёт входящий SIP-вызов.
+
+В сценарии **добавления домофона по трубке** приложение инициирует отдельный
+проверочный звонок на квартирную трубку. Оно проверяет доступность через
+`POST /api/v4/registration_by_tube/check_ability/`, запрашивает звонок через
+`POST /api/v4/registration_by_tube/registration_init/` и подтверждает код через
+`POST /api/v4/registration_by_tube/registration_verify/`. Этот сценарий найден
+в коде приложения и относится к подтверждению доступа по трубке.
+
 ## Представление в Home Assistant
 
 Подтверждённая запись `call-history` является authoritative source для устойчивого
@@ -80,6 +92,11 @@ Recorder-backed attributes или automation payload.
 `preview_url`/`archive_url`. Через Home Assistant наружу передаются безопасные
 metadata звонка и признаки `has_preview` / `has_archive`; токенизированные media URL
 остаются runtime-данными.
+
+В v0.33.0 событие публикуется по получении метаданных звонка. Доступность записи
+и снимка обновляется у сенсора последнего звонка после отдельного запроса.
+Для фильтрации события используйте `device_id` Home Assistant или `intercom_ref`,
+если они есть в событии.
 
 Текущая интеграция также использует то же подтверждённое событие в Companion
 notification blueprint. Картинка берётся из приватной HA ImageEntity через

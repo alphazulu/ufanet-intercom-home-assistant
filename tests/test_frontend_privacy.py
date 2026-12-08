@@ -47,7 +47,6 @@ def test_last_call_button_uses_ha_image_proxy_not_ufanet_state_url() -> None:
 def test_fcm_session_ui_uses_safe_refs_and_protection_guards() -> None:
     source = CARD_PATH.read_text(encoding="utf-8")
 
-    assert 'id="tab-sessions"' in source
     assert '"list_fcm_sessions"' in source
     assert '"revoke_fcm_session"' in source
     assert '"revoke_other_fcm_sessions"' in source

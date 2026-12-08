@@ -98,7 +98,7 @@ async def test_real_wire_shape_is_filtered_for_admin(hass, api):
                 "created_at": None, "paid_at": None, "block_date": None, "checkout_url": None,
             },
         ],
-        "page": 2, "has_more": True, "payment_portal": _PORTAL,
+        "page": 2, "has_more": True, "payment_portal": _PORTAL, "last_success": None,
     }
 
     contract_call, invoice_call = api._session.request.await_args_list
@@ -160,14 +160,17 @@ async def test_billing_from_intercom_card_uses_that_devices_account(hass, api):
         entry.entry_id: {"api": api},
         "other-entry": {"api": other_api},
     }
+    await billing._billing_store(hass, entry.entry_id).async_save({"last_success": 3600})
     async_setup_billing_service(hass)
     api._session.request.side_effect = [
         _http_response([{"title": "Account", "balance": "34"}]),
         _http_response({"results": []}),
     ]
-    assert (await _call(hass, device_id=device.id))["contracts"] == [
+    result = await _call(hass, device_id=device.id)
+    assert result["contracts"] == [
         {"title": "Account", "balance": "34"}
     ]
+    assert result["last_success"] == "1970-01-01T01:00:00+00:00"
     with pytest.raises(ServiceValidationError, match="No matching"):
         await _call(hass, device_id=device.id, config_entry_id="other-entry")
     with pytest.raises(ServiceValidationError, match="not found"):
@@ -177,8 +180,9 @@ async def test_billing_from_intercom_card_uses_that_devices_account(hass, api):
 
 async def test_invoice_forbidden_keeps_existing_access_token(api):
     api._session.request.return_value = _http_response({}, status=403)
-    with pytest.raises(UfanetConnectionError):
+    with pytest.raises(UfanetConnectionError) as error:
         await api.async_get_billing_invoices(1)
+    assert error.value.http_status == 403
     assert api.access_token == "test-jwt"
     api._session.request.assert_awaited_once()
 
@@ -207,13 +211,23 @@ async def test_daily_check_scans_pages_and_uses_one_reminder(hass, monkeypatch):
     async def save(state):
         saved.append(state.copy())
 
-    store = Mock(async_load=AsyncMock(return_value=None), async_save=AsyncMock(side_effect=save))
-    api = Mock(async_get_billing_invoices=AsyncMock(side_effect=[
+    responses = iter([
         {"results": [None, {"status": "executed"}], "next": "page2"},
         {"results": [{"status": "FAILED"}], "next": None},
         UfanetConnectionError("private response"),
         {"results": [{"status": "executed"}], "next": None},
-    ]))
+    ])
+
+    async def get_invoices(_page):
+        nonlocal clock
+        response = next(responses)
+        if isinstance(response, UfanetConnectionError):
+            clock += 45
+            raise response
+        return response
+
+    store = Mock(async_load=AsyncMock(return_value=None), async_save=AsyncMock(side_effect=save))
+    api = Mock(async_get_billing_invoices=AsyncMock(side_effect=get_invoices))
     create, dismiss = Mock(), Mock()
     monkeypatch.setattr(billing, "_billing_store", Mock(return_value=store))
     monkeypatch.setattr(billing, "time", lambda: clock)
@@ -224,14 +238,15 @@ async def test_daily_check_scans_pages_and_uses_one_reminder(hass, monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await billing.async_monitor_billing(hass, "entry", api)
 
-    assert waits == [0, 86400, 86400, 86400]
+    assert waits == [0, 86400, 1800, 86400]
     assert api.async_get_billing_invoices.await_args_list == [call(1), call(2), call(1), call(1)]
     assert saved == [
-        {"last_attempt": 1_000_000.0, "unpaid": False},
+        {"last_attempt": 1_000_000.0, "retry_at": 1_001_800.0, "unpaid": False},
         {"last_attempt": 1_000_000.0, "last_success": 1_000_000.0, "unpaid": True},
-        {"last_attempt": 1_086_400.0, "last_success": 1_000_000.0, "unpaid": True},
-        {"last_attempt": 1_172_800.0, "last_success": 1_000_000.0, "unpaid": True},
-        {"last_attempt": 1_172_800.0, "last_success": 1_172_800.0, "unpaid": False},
+        {"last_attempt": 1_086_400.0, "last_success": 1_000_000.0, "retry_at": 1_088_200.0, "unpaid": True},
+        {"last_attempt": 1_086_400.0, "last_success": 1_000_000.0, "retry_at": 1_088_245.0, "unpaid": True},
+        {"last_attempt": 1_088_245.0, "last_success": 1_000_000.0, "unpaid": True},
+        {"last_attempt": 1_088_245.0, "last_success": 1_088_245.0, "unpaid": False},
     ]
     create.assert_called_once()
     assert create.call_args.kwargs["notification_id"] == f"{DOMAIN}_billing_entry"
@@ -264,3 +279,91 @@ async def test_daily_check_reports_incomplete_pagination(monkeypatch):
     with pytest.raises(UfanetResponseError, match="pagination limit"):
         await billing._async_has_unpaid_invoices(api)
     assert api.async_get_billing_invoices.await_args_list == [call(1), call(2)]
+
+
+async def test_restart_keeps_one_retry_and_unpaid_reminder(hass, monkeypatch):
+    clock = 1_087_000.0
+    waits = []
+
+    async def sleep(seconds):
+        nonlocal clock
+        waits.append(seconds)
+        if len(waits) == 2:
+            raise asyncio.CancelledError
+        clock += seconds
+
+    store = Mock(
+        async_load=AsyncMock(return_value={
+            "last_attempt": 1_086_400.0, "last_success": 1_000_000.0,
+            "retry_at": 1_088_200.0, "unpaid": True,
+        }),
+        async_save=AsyncMock(),
+    )
+    api = Mock(async_get_billing_invoices=AsyncMock(
+        side_effect=UfanetConnectionError("Unavailable", http_status=503),
+    ))
+    create, dismiss = Mock(), Mock()
+    monkeypatch.setattr(billing, "_billing_store", Mock(return_value=store))
+    monkeypatch.setattr(billing, "time", lambda: clock)
+    monkeypatch.setattr(billing, "sleep", sleep)
+    monkeypatch.setattr(billing.persistent_notification, "async_create", create)
+    monkeypatch.setattr(billing.persistent_notification, "async_dismiss", dismiss)
+
+    with pytest.raises(asyncio.CancelledError):
+        await billing.async_monitor_billing(hass, "entry", api)
+
+    assert waits == [1200, 86400]
+    store.async_save.assert_awaited_once_with({
+        "last_attempt": 1_088_200.0, "last_success": 1_000_000.0, "unpaid": True,
+    })
+    api.async_get_billing_invoices.assert_awaited_once_with(1)
+    create.assert_called_once()
+    dismiss.assert_not_called()
+
+
+async def test_permanent_failure_keeps_daily_cadence_after_restart(hass, monkeypatch):
+    clock = 1_000_060.0
+    waits = []
+
+    async def sleep(seconds):
+        nonlocal clock
+        waits.append(seconds)
+        if len(waits) == 2:
+            raise asyncio.CancelledError
+        clock += seconds
+
+    store = Mock(
+        async_load=AsyncMock(return_value={
+            "last_attempt": 1_000_000.0, "last_success": 1_000_020.0, "unpaid": False,
+        }),
+        async_save=AsyncMock(),
+    )
+    api = Mock(async_get_billing_invoices=AsyncMock(
+        side_effect=UfanetConnectionError("Forbidden", http_status=403),
+    ))
+    dismiss = Mock()
+    monkeypatch.setattr(billing, "_billing_store", Mock(return_value=store))
+    monkeypatch.setattr(billing, "time", lambda: clock)
+    monkeypatch.setattr(billing, "sleep", sleep)
+    monkeypatch.setattr(billing.persistent_notification, "async_dismiss", dismiss)
+
+    with pytest.raises(asyncio.CancelledError):
+        await billing.async_monitor_billing(hass, "entry", api)
+
+    assert waits == [86360, 86400]
+    assert store.async_save.await_args.args[0] == {
+        "last_attempt": 1_086_420.0, "last_success": 1_000_020.0, "unpaid": False,
+    }
+    api.async_get_billing_invoices.assert_awaited_once_with(1)
+    dismiss.assert_called_once()
+
+
+@pytest.mark.parametrize(("error", "retry"), [
+    (UfanetConnectionError("Network error"), True),
+    (UfanetConnectionError("Rate limiting", http_status=429), True),
+    (UfanetConnectionError("Unavailable", http_status=503), True),
+    (UfanetConnectionError("Forbidden", http_status=403), False),
+    (UfanetResponseError("Unexpected response"), False),
+])
+def test_billing_retry_is_limited_to_transient_failures(error, retry):
+    assert billing._is_transient_billing_error(error) is retry

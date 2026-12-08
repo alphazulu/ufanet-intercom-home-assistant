@@ -4,6 +4,8 @@
 
 This table is a compact index of what has actually been tested by the project. The detailed pages remain authoritative for caveats.
 
+See the account reference for the Home Assistant billing and journal services and the evidence for checkout links and reminders. [Account billing and notifications](account.md)
+
 | Area | Method / endpoint | Status | Notes |
 |---|---|---|---|
 | Auth | `POST /api/v1/auth/auth_by_contract/` | **Confirmed** | Contract/password -> access + refresh JWT |
@@ -23,6 +25,7 @@ This table is a compact index of what has actually been tested by the project. T
 | Device/Auth | `POST /api/v4/fcm_device/logout_device/` | **Confirmed** | A plain-JWT controller successfully revoked a different test device. The target row disappeared; the target issued access JWT remained accepted while its refresh JWT was rejected with HTTP 401. Independent observer authorization survived. Targeted Home Assistant UI revoke was also live-tested. |
 | Push | `data.reason = "sip"` | **Confirmed** | Real payload carries `username`, `password`, `server`, `skud_id`, `transport`, `contract`, `house_id`, `flat`, `time`, `uuid`; `from=<sender-id>`, priority `normal` |
 | Push | `data.reason = "key_add"` | **Confirmed** | Real completion pushes were received after enrolling a genuinely unregistered key through Home Assistant. The tested success path matched `key_status == 0` plus a parseable `key_id`; a separate no-key 60-second timeout produced no additional completion push. |
+| Push | `online` / `archive` camera notifications | **Experimental** | Integration routing is covered by tests. Android Companion received manually fired Home Assistant events and opened both LIVE and the requested archive recording. Live delivery starting from Ufanet FCM remains to be verified. |
 | SKUD | `GET /api/v0/skud/shared/` | **Confirmed** | Returns tested intercom |
 | SKUD | `GET /api/v0/skud/` | **Observed** | Returned `[]` for tested account |
 | Capabilities | `GET /api/v4/skud/features/` | **Confirmed** | Live response included the `keys` account feature |

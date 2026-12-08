@@ -4,6 +4,8 @@
 
 Эта таблица — компактный индекс того, что проект действительно проверял. Все оговорки и детали находятся на соответствующих страницах документации.
 
+Сервисы Home Assistant и результаты проверки платёжных ссылок и напоминаний описаны в документации аккаунта. [Счета и уведомления](account_RU.md)
+
 | Раздел | Метод / endpoint | Статус | Примечание |
 |---|---|---|---|
 | Auth | `POST /api/v1/auth/auth_by_contract/` | **Confirmed** | Договор/пароль -> access + refresh JWT |
@@ -23,6 +25,7 @@
 | Device/Auth | `POST /api/v4/fcm_device/logout_device/` | **Confirmed** | Plain-JWT controller успешно отозвал другое тестовое устройство. Target исчез из inventory; уже выданный access JWT target остался рабочим, а refresh JWT target стал возвращать HTTP 401. Независимая observer-авторизация сохранилась. Targeted revoke из Home Assistant UI также live-проверен. |
 | Push | `data.reason = "sip"` | **Confirmed** | Реальный payload содержит `username`, `password`, `server`, `skud_id`, `transport`, `contract`, `house_id`, `flat`, `time`, `uuid`; `from=<sender-id>`, priority `normal` |
 | Push | `data.reason = "key_add"` | **Confirmed** | После регистрации реально незарегистрированного ключа через Home Assistant получены настоящие completion pushes. Проверенный success path соответствует `key_status == 0` и корректному `key_id`; отдельный 60-секундный timeout без ключа не дал дополнительного completion push. |
+| Push | Уведомления камер `online` / `archive` | **Experimental** | Сопоставление камер покрыто тестами. Android Companion получил тестовые события Home Assistant и открыл LIVE и запись в архиве. Остаётся проверить доставку с реального FCM-события Уфанет. |
 | SKUD | `GET /api/v0/skud/shared/` | **Confirmed** | Возвращает протестированный домофон |
 | SKUD | `GET /api/v0/skud/` | **Observed** | На тестируемом аккаунте вернул `[]` |
 | Возможности | `GET /api/v4/skud/features/` | **Confirmed** | Live-ответ содержал account feature `keys` |

@@ -57,7 +57,13 @@ The release retained the documented boundaries: iOS actionable notification deli
 
 This baseline is historical context only. Future releases must repeat the same evidence, version-synchronization and explicit-approval process for their own target version and exact release SHA.
 
-## Published v0.32.1 hotfix
+## Published v0.33.0
+
+Version **v0.33.0** was published on 2026-12-07 at commit `b893e282b3c3415cf9123136aaa7f97ead9a373f`. Tests, HACS, Hassfest and the release self-check passed on that commit. The test run reported 952 passing tests and 100% Python statement and branch coverage. [GitHub release](https://github.com/alphazulu/ufanet-intercom-home-assistant/releases/tag/v0.33.0) · [Test run](https://github.com/alphazulu/ufanet-intercom-home-assistant/actions/runs/47811101270)
+
+After upgrading a running Home Assistant 2026.11.2 instance, the integration loaded, FCM connected and the archive was ready. All six served Lovelace modules matched the release. The **Keys**, **Bills**, **Notifications** and **Devices** tabs opened in a fresh browser session. The accompanying checks read balances, invoices, journal messages and key passages. Dashboard links for camera notifications were tested separately. End-to-end Companion delivery of the new blueprint remains experimental.
+
+## Historical v0.32.1 hotfix
 
 Version **[v0.32.1](https://github.com/alphazulu/ufanet-intercom-home-assistant/releases/tag/v0.32.1)** was published on 2026-12-07. The release tag points to commit `96ce5fac1e970072c4413766c5d499af171c4dd4`, which passed Tests, both coverage gates, the standalone-module coverage floor, HACS/Hassfest and the release self-check. The hotfix addresses HACS review findings without changing the provider API contract: time zones are loaded asynchronously through Home Assistant before archive/call/motion conversion, and all guest/shared-access services are administrator-only. The backend permission test covers reading, creating, forgetting and revoking access credentials.
 
@@ -103,6 +109,6 @@ For HACS custom-repository installation, users can add this repository as catego
 
 ## HACS default listing
 
-As of 2026-12-07, [HACS default inclusion PR #10406](https://github.com/hacs/default/pull/10406) is open, not a draft and not merged. Its release and validation links point to v0.32.1. The earlier Changes requested review remains in the history; default inclusion is pending maintainer review. Custom-repository installation does not imply HACS default inclusion.
+As of 2026-12-07, the HACS default inclusion request remains open and its release and validation links point to v0.32.1. Install v0.33.0 through a custom repository while the default listing awaits review. [HACS default inclusion PR #10406](https://github.com/hacs/default/pull/10406)
 
 If submitting to the HACS default repositories, verify the current HACS publication requirements, ensure HACS Action and Hassfest pass without ignored checks, publish a GitHub Release, and review branding/trademark requirements.

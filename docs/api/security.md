@@ -78,7 +78,7 @@ Advanced FCM cleanup calls `DELETE /api/v0/fcm/` and deliberately does not call 
 
 A device must not be classified as safe/unsafe from title, platform, age, or inventory presence alone. Home Assistant protects only registrations whose ownership can be proved from local private state; ownership verification fails closed before destructive actions. Targeted actions require explicit confirmation and fresh inventory resolution. Bulk actions additionally require the exact eligible references in `expected_refs` from the last inventory response, so a changed inventory aborts instead of unexpectedly affecting newly appeared registrations.
 
-Home Assistant administrators manage guest access, authorized devices, FCM registrations and key renames. Archive and preview reads require access to the selected camera. Export, delete and cleanup actions require control of that camera.
+Home Assistant administrators can manage guest access, authorized devices, FCM registrations and key renames, and read billing and account notifications. Archive and preview reads require access to the selected camera. Export, delete and cleanup actions require control of that camera. [Billing and notification services](account.md#home-assistant-services)
 
 Use Home Assistant `device_id` or `intercom_ref` in call, key passage and motion event filters. Raw `skud_id` and `camera_number` fields are removed from those events. Call events are published when the call metadata arrives. The last-call sensor updates media availability after the separate lookup finishes. Existing MP4 exports retain their filenames and media links. New intercom exports use opaque camera references in filenames.
 

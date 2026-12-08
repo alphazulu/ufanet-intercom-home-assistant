@@ -19,6 +19,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .api import UfanetApiError
 from .archive import UfanetArchiveController
+from .live_camera import UfanetLiveCamera
 from .private_runtime import (
     UfanetPrivateCameraRuntime,
     async_ensure_private_camera_runtime,
@@ -265,12 +266,8 @@ class _StandaloneEntityMixin:
         )
 
 
-class UfanetStandaloneCamera(_StandaloneEntityMixin, Camera):
+class UfanetStandaloneCamera(_StandaloneEntityMixin, UfanetLiveCamera):
     """Account-wide UCAMS live camera not tied to an intercom."""
-
-    _attr_has_entity_name = True
-    _attr_translation_key = "camera"
-    _attr_supported_features = CameraEntityFeature.STREAM
 
     def __init__(
         self,
@@ -278,7 +275,7 @@ class UfanetStandaloneCamera(_StandaloneEntityMixin, Camera):
         target_ref: str,
         camera: dict[str, Any],
     ) -> None:
-        super().__init__()
+        super().__init__(manager.api)
         self._init_private_identity(manager, target_ref, camera)
         self._attr_unique_id = f"ucams_private_camera_{_camera_suffix(target_ref)}"
 
@@ -304,17 +301,6 @@ class UfanetStandaloneCamera(_StandaloneEntityMixin, Camera):
         except UfanetApiError as err:
             _LOGGER.warning("Unable to fetch UCAMS private camera snapshot: %s", err)
             return None
-
-    async def stream_source(self) -> str | None:
-        try:
-            return await self.manager.api.async_get_hls_url(
-                self.camera_number,
-                stream_number=1,
-            )
-        except UfanetApiError as err:
-            _LOGGER.warning("Unable to obtain UCAMS private camera HLS stream: %s", err)
-            return None
-
 
 class UfanetStandaloneArchiveCamera(_StandaloneEntityMixin, Camera):
     """Virtual archive camera for one standalone UCAMS device."""

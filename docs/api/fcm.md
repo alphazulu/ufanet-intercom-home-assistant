@@ -34,7 +34,7 @@ The component deliberately does not parse or retain APK files. Extraction stays 
 
 For compatibility with `firebase-messaging` 0.4.5, the component selects `dh` from `Crypto-Key` and `salt` from `Encryption`, then restores the Base64URL padding before decoding. A packet with damaged headers or ciphertext is skipped so the connection can continue receiving subsequent notifications.
 
-Push reasons `online` and `archive` can emit the Home Assistant event `ufanet_intercom_camera_notification`. The component resolves the camera only within the relevant integration entry. The event contains the HA `device_id`, `view`, and `event_epoch` in seconds. The Companion link uses the dashboard path configured in the blueprint.
+Push reasons `online` and `archive` can emit the Home Assistant event `ufanet_intercom_camera_notification`. The integration resolves the camera within the relevant configuration entry. The event contains the Home Assistant `device_id`, `view` and `event_epoch` in seconds. An archive event requires a valid timestamp. The blueprint builds the Companion link from its configured dashboard path. [Camera notifications](../notifications.md#camera-notifications)
 
 ## Firebase client configuration
 

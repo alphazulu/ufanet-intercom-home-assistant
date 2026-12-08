@@ -198,11 +198,11 @@ Provider IDs and the disproven physical-key-number candidate are not rendered. O
 
 **Add key** requires confirmation, shows the 60-second countdown, and refreshes inventory afterward. **Rename** requires confirmation and reports success only after backend `verified: true`. There is no delete action.
 
-Selecting a key row loads the **Passage history** section below the key list for that selected key.
+Select **All passages** for the assigned keys or select a key row to show that key's passage times.
 
 The non-empty list, selected-key passage history, backend-verified rename, repeated dashboard switching, normal reloads, and hard refreshes have all been live-tested on the current integration without reproducing the former Lovelace **Configuration error**.
 
-## Per-key passage-history service
+## Passage-history service
 
 The current integration exposes:
 
@@ -210,7 +210,7 @@ The current integration exposes:
 ufanet_intercom.get_physical_key_passages
 ```
 
-Public input contains only HA `device_id`, opaque `key_ref`, and page. The service refreshes inventory, resolves the selected key within the selected intercom, then internally uses its `external_id`:
+The service takes a Home Assistant `device_id`, an optional `key_ref` and a zero-based `page`. For one key, it refreshes the inventory and resolves the requested key inside the selected intercom. It then uses the private `external_id` in the provider request.
 
 ```json
 {
@@ -222,9 +222,12 @@ Public input contains only HA `device_id`, opaque `key_ref`, and page. The servi
 }
 ```
 
-Only normalized passage times are returned:
+For a selected key, each passage contains a normalized timestamp.
 
 ```yaml
+device_id: "<HA_DEVICE_ID>"
+key_ref: "<KEY_REF>"
+name: "Example key"
 page: 0
 page_size: 25
 total: 2
@@ -236,7 +239,7 @@ passages:
 
 The live API confirmed that `filters.key=<external_id>` returns the passages associated with the selected physical key. The frontend path was also exercised end to end: selecting the real key rendered its passage times below the key list, and subsequent history updates continued to correlate to that same key.
 
-**All passages** calls the same service with no `key_ref`. The component sends an unfiltered request and retains entries for keys assigned to the selected intercom. It returns `occurred_at` and the user-facing `name` from the key inventory for each retained entry. The live provider returned the combined journal and the history of both assigned keys for a shared intercom reporting `has_key_recording_support=false`. Enrollment capability is checked separately.
+**All passages** calls the same service without `key_ref`. The component sends an unfiltered request and retains entries for keys assigned to the selected intercom. Each row has `occurred_at` and the `name` from the assigned-key inventory. Pagination follows the provider's page counts, so a page may have fewer visible rows after filtering. The live provider returned both the combined journal and per-key history for a shared intercom reporting `has_key_recording_support=false`. Enrollment capability is checked separately.
 
 ## Passage-history wire contract
 
@@ -292,8 +295,8 @@ Current validation functionality includes:
 - `ufanet_intercom_key_enrollment`;
 - `list_physical_keys` with only `key_ref`, `name`, `created_at`;
 - live-confirmed `rename_physical_key` with fresh resolution, one provider write and bounded post-write read-only verification;
-- `get_physical_key_passages` with per-key filtering through private `external_id`;
-- v0.31.0 **KEYS** Lovelace tab with selected-key passage history, live-confirmed rename and no delete action.
+- `get_physical_key_passages` with a combined journal or per-key filtering through private `external_id`;
+- **KEYS** Lovelace tab with combined and per-key passage history and administrator-only rename.
 
 Diagnostics exclude key names, provider identifiers, passage timestamps, and full history.
 

@@ -5,9 +5,10 @@
   const EXTENSION_MARK = Symbol.for("ufanet_intercom.authorized_devices_card");
 
   function installAuthorizedDevicesExtension(CardClass) {
-    if (!CardClass?.prototype || CardClass.prototype[EXTENSION_MARK]) return false;
+    if (!CardClass?.prototype) return false;
 
     const proto = CardClass.prototype;
+    if (proto[EXTENSION_MARK]) return true;
     if (
       typeof proto._callResponseService !== "function" ||
       typeof proto._formatFcmSessionTime !== "function" ||

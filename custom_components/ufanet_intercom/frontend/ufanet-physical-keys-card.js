@@ -402,9 +402,12 @@
         tab.className = "tab-button";
         tab.type = "button";
         tab.setAttribute("role", "tab");
-        tab.textContent = "КЛЮЧИ";
+        tab.setAttribute("aria-controls", "panel-keys");
+        tab.setAttribute("aria-selected", "false");
+        tab.hidden = this._standaloneCamera === true;
+        tab.textContent = "Ключи";
         const diagnostics = this.shadowRoot.getElementById("tab-diagnostics");
-        tabs.insertBefore(tab, diagnostics || null);
+        tabs.insertBefore(tab, diagnostics?.parentElement === tabs ? diagnostics : null);
         tab.addEventListener("click", () => this._setActiveTab(KEY_TAB));
       }
 
@@ -413,6 +416,7 @@
         panel.id = "panel-keys";
         panel.className = "panel";
         panel.setAttribute("role", "tabpanel");
+        panel.setAttribute("aria-labelledby", "tab-keys");
         panel.hidden = true;
         panel.innerHTML = `
           <div class="physical-key-toolbar">
@@ -586,6 +590,8 @@
         button.classList.add("active");
         button.setAttribute("aria-selected", "true");
       }
+      this._updateMoreTabs?.(KEY_TAB);
+      this._setDisclosureOpen?.("live-stream-settings", false);
       void this._refreshPhysicalKeys(false);
       if (updateStatus) this._setStatus("Раздел: Ключи", "info");
     };

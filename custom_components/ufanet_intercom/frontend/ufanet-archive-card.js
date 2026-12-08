@@ -1,9 +1,20 @@
-const CARD_VERSION = "0.33.0";
+const CARD_VERSION = "0.33.1";
 const MOTION_EVENT_LEAD_SECONDS = 18;
 const ACCOUNT_CARD_TYPES = { billing: "ufanet-billing-card", notifications: "ufanet-notifications-card" };
-const CARD_TABS = ["live", "archive", "guests", "sessions", "billing", "notifications", "diagnostics"];
+const PRIMARY_TABS = { live: "Эфир", archive: "Архив" };
+const MORE_TABS = {
+  guests: "Гости",
+  sessions: "Устройства",
+  billing: "Счета",
+  notifications: "Уведомления",
+  diagnostics: "Диагностика",
+};
+const TAB_LABELS = { ...PRIMARY_TABS, ...MORE_TABS };
+const CARD_TABS = Object.keys(TAB_LABELS);
 
 class UfanetArchiveCard extends HTMLElement {
+  static defaultTab = "archive";
+
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
@@ -40,7 +51,7 @@ class UfanetArchiveCard extends HTMLElement {
     this._motionEventsSupported = null;
     this._motionEventsError = false;
     this._motionEventsCache = new Map();
-    this._activeTab = "archive";
+    this._activeTab = this.constructor.defaultTab;
     this._liveEntityId = null;
     this._openDoorEntityId = null;
     this._lastCallEntityId = null;
@@ -49,6 +60,7 @@ class UfanetArchiveCard extends HTMLElement {
     this._lastCallStateSeen = null;
     this._liveCallFlashTimer = null;
     this._liveCard = null;
+    this._pendingLiveProtocol = null;
     this._accountCards = {};
     this._archiveDownload = null;
     this._archiveExports = [];
@@ -69,7 +81,7 @@ class UfanetArchiveCard extends HTMLElement {
       step: 60,
       timeline_zoom: 24,
       call_lead_seconds: 15,
-      default_tab: "archive",
+      default_tab: this.defaultTab,
       export_retention_days: 30,
       export_max_gb: 5,
       title: "Домофон Ufanet",
@@ -92,15 +104,7 @@ class UfanetArchiveCard extends HTMLElement {
           name: "default_tab",
           selector: {
             select: {
-              options: [
-                { value: "live", label: "Live" },
-                { value: "archive", label: "Архив" },
-                { value: "guests", label: "Гости" },
-                { value: "sessions", label: "Устройства" },
-                { value: "billing", label: "Счета" },
-                { value: "notifications", label: "Уведомления" },
-                { value: "diagnostics", label: "Диагностика" },
-              ],
+              options: Object.entries(TAB_LABELS).map(([value, label]) => ({ value, label })),
             },
           },
         },
@@ -205,13 +209,13 @@ class UfanetArchiveCard extends HTMLElement {
       step: 60,
       timeline_zoom: 24,
       call_lead_seconds: 15,
-      default_tab: "archive",
+      default_tab: this.constructor.defaultTab,
       ...config,
     };
 
     this._activeTab = CARD_TABS.includes(this._config.default_tab)
       ? this._config.default_tab
-      : "archive";
+      : this.constructor.defaultTab;
     this._liveEntityId = this._config.live_entity || null;
 
     const configuredZoom = Number(this._config.timeline_zoom);
@@ -234,6 +238,7 @@ class UfanetArchiveCard extends HTMLElement {
       this._liveCard.hass = hass;
     }
     for (const card of Object.values(this._accountCards)) card.hass = hass;
+    this._renderLiveProtocol();
 
     if (this._initialized && this._lastCallEntityId) {
       const nextState = hass?.states?.[this._lastCallEntityId]?.state || null;
@@ -609,6 +614,7 @@ class UfanetArchiveCard extends HTMLElement {
   }
 
   _renderLiveMeta() {
+    this._renderLiveProtocol();
     const cameraState = this.shadowRoot.getElementById("live-camera-state");
     const doorState = this.shadowRoot.getElementById("live-door-state");
     const doorButton = this.shadowRoot.getElementById("live-open-door");
@@ -623,7 +629,7 @@ class UfanetArchiveCard extends HTMLElement {
     const doorAvailable = this._entityAvailable(this._openDoorEntityId);
 
     if (cameraState) {
-      cameraState.textContent = cameraAvailable ? "Камера online" : "Камера недоступна";
+      cameraState.textContent = cameraAvailable ? "Камера доступна" : "Камера недоступна";
       cameraState.dataset.available = cameraAvailable ? "true" : "false";
     }
     if (doorState) {
@@ -840,8 +846,70 @@ class UfanetArchiveCard extends HTMLElement {
     this._setStatus("LIVE обновлён", "ok");
   }
 
+  _liveProtocol() {
+    return this._hass?.states?.[this._liveEntityId]?.attributes?.live_protocol;
+  }
+
+  _renderLiveProtocol() {
+    const control = this.shadowRoot.getElementById("live-protocol-control");
+    const select = this.shadowRoot.getElementById("live-protocol");
+    if (!control || !select) return;
+    const current = this._liveProtocol();
+    control.hidden = current !== "hls" && current !== "rtsp";
+    select.disabled = this._pendingLiveProtocol !== null;
+    select.value = this._pendingLiveProtocol || current || "hls";
+  }
+
+  async _setLiveProtocol(protocol) {
+    const current = this._liveProtocol();
+    if (this._pendingLiveProtocol || !["hls", "rtsp"].includes(current) ||
+        !["hls", "rtsp"].includes(protocol) || protocol === current) {
+      this._renderLiveProtocol();
+      return;
+    }
+
+    const revision = this._configurationRevision;
+    this._pendingLiveProtocol = protocol;
+    this._renderLiveProtocol();
+    try {
+      await this._hass.callWS({
+        type: "call_service",
+        domain: "ufanet_intercom",
+        service: "set_live_protocol",
+        service_data: {entity_id: this._liveEntityId, protocol},
+      });
+      if (revision === this._configurationRevision && this._activeTab === "live") {
+        await this._refreshLivePanel();
+      }
+    } catch (err) {
+      if (revision === this._configurationRevision) this._setStatus(this._errorText(err), "error");
+    } finally {
+      this._pendingLiveProtocol = null;
+      this._renderLiveProtocol();
+    }
+  }
+
+  _setDisclosureOpen(id, open) {
+    const menu = this.shadowRoot.getElementById(id);
+    const trigger = this.shadowRoot.getElementById(`${id}-trigger`);
+    if (!menu || !trigger) return;
+    if (!open && menu.contains(this.shadowRoot.activeElement)) trigger.focus();
+    menu.hidden = !open;
+    trigger.setAttribute("aria-expanded", String(open));
+  }
+
+  _updateMoreTabs(tab) {
+    const trigger = this.shadowRoot.getElementById("more-tabs-trigger");
+    if (!trigger) return;
+    const label = Object.hasOwn(MORE_TABS, tab) ? MORE_TABS[tab] : null;
+    trigger.classList.toggle("active", label !== null);
+    trigger.setAttribute("aria-label", label ? `Ещё разделы. Открыт раздел «${label}»` : "Ещё разделы");
+    this.shadowRoot.getElementById("more-tabs-label").textContent = label || "Ещё";
+    this._setDisclosureOpen("more-tabs", false);
+  }
+
   _setActiveTab(tab, updateStatus = true) {
-    const normalized = CARD_TABS.includes(tab) ? tab : "archive";
+    const normalized = CARD_TABS.includes(tab) ? tab : this.constructor.defaultTab;
     this._activeTab = normalized;
 
     for (const name of CARD_TABS) {
@@ -856,13 +924,15 @@ class UfanetArchiveCard extends HTMLElement {
         button.setAttribute("aria-selected", active ? "true" : "false");
       }
     }
+    this._updateMoreTabs(normalized);
+    if (normalized !== "live") this._setDisclosureOpen("live-stream-settings", false);
 
-    if (normalized === "live") {
+    if (normalized === "live" && this._initialized) {
       void this._ensureLiveCard();
       this._renderLiveMeta();
     } else if (normalized === "archive" && this._initialized) {
       void this._initializeArchive();
-      if (!this._archiveExportsLoaded) {
+      if (this.shadowRoot.getElementById("archive-library")?.open && !this._archiveExportsLoaded) {
         void this._refreshArchiveExports(false);
       }
     } else if (normalized === "guests") {
@@ -876,16 +946,7 @@ class UfanetArchiveCard extends HTMLElement {
     }
 
     if (updateStatus) {
-      const names = {
-        live: "LIVE",
-        archive: "Архив",
-        guests: "Гости",
-        sessions: "Устройства",
-        billing: "Счета",
-        notifications: "Уведомления",
-        diagnostics: "Диагностика",
-      };
-      this._setStatus(`Раздел: ${names[normalized]}`, "info");
+      this._setStatus(`Раздел: ${TAB_LABELS[normalized]}`, "info");
     }
   }
 
@@ -943,8 +1004,6 @@ class UfanetArchiveCard extends HTMLElement {
       host.textContent = "";
       host.appendChild(card);
 
-      const label = this.shadowRoot.getElementById("live-entity-label");
-      if (label) label.textContent = this._liveEntityId;
       this._renderLiveMeta();
     } catch (err) {
       host.innerHTML = `<div class="panel-message error">${this._escapeHtml(this._errorText(err))}</div>`;
@@ -2154,6 +2213,7 @@ class UfanetArchiveCard extends HTMLElement {
     this._archiveExportsLoading = true;
     const refresh = this.shadowRoot.getElementById("archive-library-refresh");
     if (refresh) refresh.disabled = true;
+    if (!this._archiveExportsLoaded) this._renderArchiveExports();
 
     try {
       const response = await this._callResponseService("list_archive_exports", {
@@ -2162,12 +2222,12 @@ class UfanetArchiveCard extends HTMLElement {
       this._archiveExports = Array.isArray(response?.items) ? response.items : [];
       this._archiveExportsTotalBytes = Number(response?.total_bytes || 0);
       this._archiveExportsLoaded = true;
-      this._renderArchiveExports();
     } catch (err) {
       this._setStatus(this._errorText(err), "error");
     } finally {
       this._archiveExportsLoading = false;
       if (refresh) refresh.disabled = false;
+      this._renderArchiveExports();
     }
   }
 
@@ -2179,8 +2239,9 @@ class UfanetArchiveCard extends HTMLElement {
 
     const items = Array.isArray(this._archiveExports) ? this._archiveExports : [];
     if (summary) {
-      summary.textContent =
-        `${items.length} файл(ов) • ${this._formatBytes(this._archiveExportsTotalBytes || 0)}`;
+      summary.textContent = this._archiveExportsLoaded
+        ? `${items.length} файл(ов) • ${this._formatBytes(this._archiveExportsTotalBytes || 0)}`
+        : "";
     }
     if (policy) {
       const days = this._exportRetentionDays();
@@ -2196,7 +2257,9 @@ class UfanetArchiveCard extends HTMLElement {
     if (!items.length) {
       const empty = document.createElement("div");
       empty.className = "archive-library-empty";
-      empty.textContent = "Сохранённых MP4 пока нет.";
+      empty.textContent = this._archiveExportsLoaded
+        ? "Сохранённых MP4 пока нет."
+        : this._archiveExportsLoading ? "Загрузка медиатеки…" : "Медиатека ещё не загружена.";
       host.appendChild(empty);
       return;
     }
@@ -2753,6 +2816,7 @@ class UfanetArchiveCard extends HTMLElement {
     ]);
 
     this._diagnosticSection(host, "Камера / UCAMS", [
+      ["Сущность камеры", this._liveEntityId],
       ["Vendor", camera.server_vendor],
       ["Timezone", camera.timezone],
       ["Потоков", camera.streams_count],
@@ -3672,6 +3736,10 @@ class UfanetArchiveCard extends HTMLElement {
 
     this._liveCard = null;
     this._player = null;
+    const renderTabs = (tabs) => Object.entries(tabs).map(([name, label]) => `
+      <button id="tab-${name}" class="tab-button" type="button" role="tab"
+        aria-controls="panel-${name}">${label}</button>
+    `).join("");
 
     this.shadowRoot.innerHTML = `
       <style>
@@ -3680,15 +3748,25 @@ class UfanetArchiveCard extends HTMLElement {
         [hidden] { display: none !important; }
         .header { font-size: 20px; font-weight: 500; padding: 16px 16px 8px; }
 
-        .tabs {
+        .navigation {
           display: grid;
-          grid-template-columns: repeat(5, minmax(0, 1fr));
-          gap: 4px;
+          grid-template-columns: minmax(0, 1fr) auto;
+          gap: 6px;
           padding: 0 12px 12px;
           border-bottom: 1px solid var(--divider-color);
         }
+        .tabs { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+        #more-tabs {
+          grid-column: 1 / -1;
+          display: flex;
+          flex-wrap: wrap;
+          gap: 4px;
+          padding-top: 6px;
+          border-top: 1px solid var(--divider-color);
+        }
         .tab-button {
-          min-height: 40px;
+          min-height: 44px;
+          padding: 0 12px;
           border-radius: 9px;
           background: transparent;
           color: var(--secondary-text-color);
@@ -3699,6 +3777,16 @@ class UfanetArchiveCard extends HTMLElement {
           color: var(--primary-color);
           background: color-mix(in srgb, var(--primary-color) 12%, transparent);
         }
+        #more-tabs-trigger {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 2px;
+          align-self: start;
+          padding-inline: 8px;
+        }
+        #more-tabs-trigger ha-icon { --mdc-icon-size: 17px; }
+        #more-tabs-trigger[aria-expanded="true"] ha-icon { transform: rotate(180deg); }
         .panel { min-width: 0; }
         .panel-message {
           padding: 26px 16px;
@@ -3742,21 +3830,50 @@ class UfanetArchiveCard extends HTMLElement {
           display: grid;
           grid-template-columns: minmax(0, 1fr) auto;
           gap: 8px;
+          align-items: stretch;
         }
         .open-door-button {
-          min-height: 54px;
+          min-height: 48px;
           color: var(--text-primary-color, #fff);
           background: var(--primary-color);
           font-size: 16px;
           font-weight: 700;
         }
+        .open-door-button:hover { background: color-mix(in srgb, var(--primary-color) 85%, var(--primary-text-color)); }
+        .open-door-button ha-icon { margin-inline-end: 6px; }
+        .live-stream-trigger {
+          grid-column: 2;
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 0 12px;
+        }
+        .live-stream-trigger[aria-expanded="true"] { color: var(--primary-color); }
+        .live-stream-trigger ha-icon, .live-call-actions ha-icon { --mdc-icon-size: 19px; }
+        .live-stream-settings {
+          display: flex;
+          align-items: end;
+          flex-wrap: wrap;
+          gap: 8px;
+          padding: 10px 12px;
+          border: 1px solid var(--divider-color);
+          border-radius: 10px;
+        }
+        #live-protocol-control { flex: 0 1 120px; }
+        #live-refresh { padding-inline: 12px; }
         .live-last-call {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
           padding: 11px;
           border-radius: 10px;
           background: var(--secondary-background-color);
           border: 1px solid transparent;
           transition: box-shadow .2s ease, border-color .2s ease;
         }
+        .live-last-call-info { min-width: 0; }
         .live-last-call.new-call {
           border-color: var(--warning-color, #f0a000);
           box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning-color, #f0a000) 22%, transparent);
@@ -3784,23 +3901,22 @@ class UfanetArchiveCard extends HTMLElement {
           display: flex;
           flex-wrap: wrap;
           gap: 6px;
-          margin-top: 8px;
         }
-        .live-footer {
-          padding: 0 16px 12px;
-          color: var(--secondary-text-color);
-          font-size: 11px;
-        }
+        .live-call-actions .small-button { display: inline-flex; gap: 4px; align-items: center; }
+        .live-last-call[data-empty="true"] .live-call-actions,
+        .live-last-call-address:empty { display: none; }
 
         /* ARCHIVE */
         #archive-window { padding: 10px 16px 10px; font-size: 12px; color: var(--secondary-text-color); }
-        .controls {
-          padding: 6px 16px 12px;
+        .archive-date-controls, .archive-playback-controls {
+          padding: 10px 16px 12px;
           display: grid;
-          grid-template-columns: minmax(145px, 1.2fr) minmax(120px, 1fr) minmax(105px, .8fr) minmax(105px, .8fr);
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          max-width: 480px;
           gap: 10px;
           align-items: end;
         }
+        .archive-date-controls label, .archive-playback-controls label { min-width: 0; }
         label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--secondary-text-color); }
         input, select {
           box-sizing: border-box; width: 100%; min-height: 40px; padding: 7px 9px;
@@ -3923,6 +4039,17 @@ class UfanetArchiveCard extends HTMLElement {
         }
         #player-host ha-hls-player { width: 100%; min-height: 240px; aspect-ratio: 16 / 9; background: #000; }
 
+        .archive-disclosure { border-top: 1px solid var(--divider-color); }
+        .archive-disclosure > summary {
+          box-sizing: border-box;
+          min-height: 44px;
+          padding: 12px 16px;
+          font-size: 14px;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .archive-disclosure > summary:hover { background: var(--secondary-background-color); }
+        .archive-disclosure[open] > summary { color: var(--primary-color); }
         .archive-export {
           padding: 12px 16px 14px;
           border-top: 1px solid var(--divider-color);
@@ -3953,20 +4080,14 @@ class UfanetArchiveCard extends HTMLElement {
           font-size: 11px;
           flex: 1 1 150px;
         }
-        .archive-library {
-          padding: 0 16px 16px;
-          border-top: 1px solid var(--divider-color);
-        }
+        .archive-library[open] { padding-bottom: 16px; }
+        .archive-library > :not(summary) { margin-inline: 16px; }
         .archive-library-head {
           display: flex;
           gap: 8px;
           align-items: center;
           flex-wrap: wrap;
           padding: 12px 0 8px;
-        }
-        .archive-library-head-title {
-          font-size: 13px;
-          font-weight: 600;
         }
         .archive-library-summary {
           color: var(--secondary-text-color);
@@ -4290,13 +4411,11 @@ class UfanetArchiveCard extends HTMLElement {
         #effective-duration { color: var(--warning-color, #f0a000); }
 
         @media (max-width: 700px) {
-          .tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-          .controls { grid-template-columns: 1fr 1fr; }
+          .tab-button { padding-inline: 9px; }
           .guest-invite-controls { grid-template-columns: 1fr 1fr; }
           .guest-invite-controls input { grid-column: 1 / -1; }
           .temporary-create { grid-template-columns: 1fr; }
           .archive-export-row { grid-template-columns: 1fr; }
-          .live-main-actions { grid-template-columns: 1fr; }
           .archive-library-row { align-items: flex-start; flex-direction: column; }
           .archive-library-actions { width: 100%; justify-content: flex-start; }
           .fcm-session-toolbar { align-items: stretch; padding: 14px 12px 8px; }
@@ -4325,81 +4444,83 @@ class UfanetArchiveCard extends HTMLElement {
       <ha-card>
         <div class="header">${this._escapeHtml(this._config.title || "Домофон Ufanet")}</div>
 
-        <div class="tabs" role="tablist" aria-label="Раздел домофона">
-          <button id="tab-live" class="tab-button" type="button" role="tab">LIVE</button>
-          <button id="tab-archive" class="tab-button" type="button" role="tab">АРХИВ</button>
-          <button id="tab-guests" class="tab-button" type="button" role="tab">ГОСТИ</button>
-          <button id="tab-sessions" class="tab-button" type="button" role="tab">УСТРОЙСТВА</button>
-          <button id="tab-billing" class="tab-button" type="button" role="tab">СЧЕТА</button>
-          <button id="tab-notifications" class="tab-button" type="button" role="tab">УВЕДОМЛЕНИЯ</button>
-          <button id="tab-diagnostics" class="tab-button" type="button" role="tab">ДИАГНОСТИКА</button>
-        </div>
+        <nav class="navigation" aria-label="Разделы Ufanet">
+          <div class="tabs" role="tablist" aria-label="Камера">
+            ${renderTabs(PRIMARY_TABS)}
+          </div>
+          <button id="more-tabs-trigger" class="tab-button" type="button" aria-label="Ещё разделы"
+            aria-controls="more-tabs" aria-expanded="false">
+            <span id="more-tabs-label">Ещё</span><ha-icon icon="mdi:chevron-down" aria-hidden="true"></ha-icon>
+          </button>
+          <div id="more-tabs" role="tablist" aria-label="Другие разделы Ufanet" hidden>
+            ${renderTabs(MORE_TABS)}
+          </div>
+        </nav>
 
-        <section id="panel-live" class="panel" role="tabpanel" hidden>
+        <section id="panel-live" class="panel" role="tabpanel" aria-labelledby="tab-live" hidden>
           <div id="live-host">
             <div class="panel-message">Загрузка live-камеры…</div>
           </div>
 
           <div class="live-controls">
-            <div class="live-status-row">
-              <span id="live-camera-state" class="live-status-pill">Камера…</span>
-              <span id="live-door-state" class="live-status-pill">Домофон…</span>
-            </div>
-
             <div class="live-main-actions">
               <button id="live-open-door" type="button" class="open-door-button">
-                🚪 Открыть дверь
+                <ha-icon icon="mdi:door-open" aria-hidden="true"></ha-icon>Открыть дверь
               </button>
-              <button id="live-refresh" type="button">Обновить LIVE</button>
+              <button id="live-stream-settings-trigger" type="button" class="live-stream-trigger"
+                aria-controls="live-stream-settings" aria-expanded="false">
+                <ha-icon icon="mdi:tune-variant" aria-hidden="true"></ha-icon>Поток
+              </button>
+            </div>
+
+            <div id="live-stream-settings" class="live-stream-settings" hidden>
+              <label id="live-protocol-control" hidden>
+                Протокол
+                <select id="live-protocol">
+                  <option value="hls">HLS</option>
+                  <option value="rtsp">RTSP</option>
+                </select>
+              </label>
+              <button id="live-refresh" type="button">Перезапустить поток</button>
             </div>
 
             <div id="live-last-call" class="live-last-call" data-empty="true">
-              <div class="live-last-call-title">Последний звонок</div>
-              <div id="live-last-call-time" class="live-last-call-time">Загрузка…</div>
-              <div id="live-last-call-address" class="live-last-call-address"></div>
+              <div class="live-last-call-info">
+                <div class="live-last-call-title">Последний звонок</div>
+                <div id="live-last-call-time" class="live-last-call-time">Загрузка…</div>
+                <div id="live-last-call-address" class="live-last-call-address"></div>
+              </div>
               <div class="live-call-actions">
                 <button id="live-open-call-archive" type="button" class="small-button">
-                  Посмотреть запись
+                  <ha-icon icon="mdi:play-outline" aria-hidden="true"></ha-icon>Запись звонка
                 </button>
                 <button id="live-open-call-preview" type="button" class="small-button" hidden>
-                  Preview-видео
+                  Видео звонка
                 </button>
                 <button id="live-open-call-image" type="button" class="small-button" hidden>
                   Снимок звонка
                 </button>
               </div>
             </div>
-          </div>
-
-          <div class="live-footer">
-            Live entity: <span id="live-entity-label">определяется…</span>
+            <div class="live-status-row">
+              <span id="live-camera-state" class="live-status-pill">Камера…</span>
+              <span id="live-door-state" class="live-status-pill">Домофон…</span>
+            </div>
           </div>
         </section>
 
-        <section id="panel-archive" class="panel" role="tabpanel" hidden>
-          <div id="archive-window">Определение доступного диапазона…</div>
+        <section id="panel-archive" class="panel" role="tabpanel" aria-labelledby="tab-archive" hidden>
+          <div id="player-host"><span style="color:#aaa">Загрузка архива…</span></div>
 
-          <div class="controls">
+          <div class="archive-date-controls">
             <label>Дата<input id="date" type="date"></label>
             <label>Время<input id="time" type="time" step="1"></label>
-            <label>
-              Длительность, с
-              <input id="duration" type="number" min="30" max="3600" step="30" value="${Number(this._config.duration || 300)}">
-            </label>
-            <label>
-              Шаг
-              <select id="step">
-                ${[10, 30, 60, 120, 300, 600, 1800, 3600]
-                  .map((value) => `<option value="${value}" ${Number(this._config.step || 60) === value ? "selected" : ""}>${this._formatStep(value)}</option>`)
-                  .join("")}
-              </select>
-            </label>
           </div>
 
           <div class="timeline-wrap">
             <div class="timeline-head">
-              <span>Timeline архива <span id="timeline-event-summary" class="timeline-event-summary"></span></span>
-              <div class="timeline-zoom" role="group" aria-label="Масштаб timeline">
+              <span>Шкала времени <span id="timeline-event-summary" class="timeline-event-summary"></span></span>
+              <div class="timeline-zoom" role="group" aria-label="Масштаб шкалы времени">
                 <button id="zoom-24" class="zoom-button" type="button" aria-pressed="true">24 ч</button>
                 <button id="zoom-6" class="zoom-button" type="button" aria-pressed="false">6 ч</button>
                 <button id="zoom-1" class="zoom-button" type="button" aria-pressed="false">1 ч</button>
@@ -4418,26 +4539,45 @@ class UfanetArchiveCard extends HTMLElement {
             </div>
           </div>
 
-          <div class="day-ranges">
-            <div id="day-label">Доступные интервалы</div>
-            <div id="day-intervals"></div>
-          </div>
-
-          <div class="calls">
-            <div class="calls-head">
-              <div id="calls-label">Звонки: загрузка…</div>
-              <button id="refresh-calls" type="button">Обновить события</button>
-            </div>
-            <div id="call-events"></div>
-          </div>
-
           <div class="buttons">
             <button id="previous">⏪ Назад</button>
             <button id="latest">Последнее</button>
             <button id="next">Вперёд ⏩</button>
           </div>
 
-          <div id="player-host"><span style="color:#aaa">Загрузка архива…</span></div>
+          <details class="archive-disclosure" id="archive-playback-settings">
+            <summary>Параметры воспроизведения</summary>
+            <div class="archive-playback-controls">
+              <label>
+                Длительность, с
+                <input id="duration" type="number" min="30" max="3600" step="30" value="${Number(this._config.duration || 300)}">
+              </label>
+              <label>
+                Шаг
+                <select id="step">
+                  ${[10, 30, 60, 120, 300, 600, 1800, 3600]
+                    .map((value) => `<option value="${value}" ${Number(this._config.step || 60) === value ? "selected" : ""}>${this._formatStep(value)}</option>`)
+                    .join("")}
+                </select>
+              </label>
+            </div>
+          </details>
+
+          <details class="archive-disclosure" id="archive-events">
+            <summary>События и интервалы</summary>
+            <div id="archive-window">Определение доступного диапазона…</div>
+            <div class="day-ranges">
+              <div id="day-label">Доступные интервалы</div>
+              <div id="day-intervals"></div>
+            </div>
+            <div class="calls">
+              <div class="calls-head">
+                <div id="calls-label">Звонки: загрузка…</div>
+                <button id="refresh-calls" type="button">Обновить события</button>
+              </div>
+              <div id="call-events"></div>
+            </div>
+          </details>
 
           <div class="archive-export">
             <div class="archive-export-row">
@@ -4468,9 +4608,9 @@ class UfanetArchiveCard extends HTMLElement {
             </div>
           </div>
 
-          <div class="archive-library">
+          <details class="archive-disclosure archive-library" id="archive-library">
+            <summary>Сохранённые MP4</summary>
             <div class="archive-library-head">
-              <span class="archive-library-head-title">Сохранённые видео</span>
               <span id="archive-library-summary" class="archive-library-summary">Загрузка…</span>
               <button id="archive-library-refresh" type="button" class="small-button">Обновить</button>
               <button id="archive-library-cleanup" type="button" class="small-button">Очистить по правилам</button>
@@ -4479,10 +4619,10 @@ class UfanetArchiveCard extends HTMLElement {
             <div id="archive-library-list" class="archive-library-list">
               <div class="archive-library-empty">Загрузка медиатеки…</div>
             </div>
-          </div>
+          </details>
         </section>
 
-        <section id="panel-guests" class="panel" role="tabpanel" hidden>
+        <section id="panel-guests" class="panel" role="tabpanel" aria-labelledby="tab-guests" hidden>
           <div class="guest-toolbar">
             <div id="guest-counts" class="guest-summary">Гостевые доступы ещё не загружены</div>
             <button id="refresh-guests" type="button" class="small-button">Обновить</button>
@@ -4550,7 +4690,7 @@ class UfanetArchiveCard extends HTMLElement {
 
 
 
-        <section id="panel-sessions" class="panel" role="tabpanel" hidden>
+        <section id="panel-sessions" class="panel" role="tabpanel" aria-labelledby="tab-sessions" hidden>
           <div class="fcm-session-toolbar">
             <div class="fcm-session-toolbar-main">
               <div class="fcm-session-toolbar-title">Авторизованные устройства Ufanet</div>
@@ -4575,19 +4715,19 @@ class UfanetArchiveCard extends HTMLElement {
           <div id="fcm-session-status" class="fcm-session-status">Готово</div>
         </section>
 
-        <section id="panel-billing" class="panel" role="tabpanel" hidden>
+        <section id="panel-billing" class="panel" role="tabpanel" aria-labelledby="tab-billing" hidden>
           <div id="billing-host">
             <div class="panel-message">Загрузка раздела «Счета»…</div>
           </div>
         </section>
 
-        <section id="panel-notifications" class="panel" role="tabpanel" hidden>
+        <section id="panel-notifications" class="panel" role="tabpanel" aria-labelledby="tab-notifications" hidden>
           <div id="notifications-host">
             <div class="panel-message">Загрузка раздела «Уведомления»…</div>
           </div>
         </section>
 
-        <section id="panel-diagnostics" class="panel" role="tabpanel" hidden>
+        <section id="panel-diagnostics" class="panel" role="tabpanel" aria-labelledby="tab-diagnostics" hidden>
           <div class="diagnostics-toolbar">
             <span class="diagnostics-toolbar-title">Техническое состояние Ufanet Intercom</span>
             <button id="diagnostics-refresh" type="button" class="small-button">Обновить</button>
@@ -4608,13 +4748,25 @@ class UfanetArchiveCard extends HTMLElement {
     this._updateStepButtons();
     this._updateZoomButtons();
 
-    this.shadowRoot.getElementById("tab-live")?.addEventListener("click", () => this._setActiveTab("live"));
-    this.shadowRoot.getElementById("tab-archive")?.addEventListener("click", () => this._setActiveTab("archive"));
-    this.shadowRoot.getElementById("tab-guests")?.addEventListener("click", () => this._setActiveTab("guests"));
-    this.shadowRoot.getElementById("tab-sessions")?.addEventListener("click", () => this._setActiveTab("sessions"));
-    this.shadowRoot.getElementById("tab-billing")?.addEventListener("click", () => this._setActiveTab("billing"));
-    this.shadowRoot.getElementById("tab-notifications")?.addEventListener("click", () => this._setActiveTab("notifications"));
-    this.shadowRoot.getElementById("tab-diagnostics")?.addEventListener("click", () => this._setActiveTab("diagnostics"));
+    for (const tab of CARD_TABS) {
+      this.shadowRoot.getElementById(`tab-${tab}`)?.addEventListener("click", () => this._setActiveTab(tab));
+    }
+    for (const id of ["more-tabs", "live-stream-settings"]) {
+      const content = this.shadowRoot.getElementById(id);
+      const trigger = this.shadowRoot.getElementById(`${id}-trigger`);
+      const closeOnEscape = (event) => {
+        if (event.key === "Escape" && !content.hidden) {
+          event.stopPropagation();
+          this._setDisclosureOpen(id, false);
+        }
+      };
+      trigger?.addEventListener("click", () => this._setDisclosureOpen(id, content.hidden));
+      trigger?.addEventListener("keydown", closeOnEscape);
+      content?.addEventListener("keydown", closeOnEscape);
+    }
+    this.shadowRoot.getElementById("live-protocol")?.addEventListener("change", (event) => {
+      void this._setLiveProtocol(event.target.value);
+    });
 
     this.shadowRoot.getElementById("live-open-door")?.addEventListener(
       "click",
@@ -4679,6 +4831,11 @@ class UfanetArchiveCard extends HTMLElement {
       "click",
       () => void this._refreshArchiveExports(true)
     );
+    this.shadowRoot.getElementById("archive-library")?.addEventListener("toggle", (event) => {
+      if (event.currentTarget.open && this._initialized && this._activeTab === "archive" && !this._archiveExportsLoaded) {
+        void this._refreshArchiveExports(false);
+      }
+    });
     this.shadowRoot.getElementById("archive-library-cleanup")?.addEventListener(
       "click",
       () => void this._cleanupStoredArchiveExports()
@@ -4725,7 +4882,9 @@ if (!customElements.get("ufanet-archive-card")) {
 }
 
 if (!customElements.get("ufanet-intercom-card")) {
-  class UfanetIntercomCard extends UfanetArchiveCard {}
+  class UfanetIntercomCard extends UfanetArchiveCard {
+    static defaultTab = "live";
+  }
   customElements.define("ufanet-intercom-card", UfanetIntercomCard);
 }
 

@@ -1,14 +1,24 @@
 # Changelog
 
+## 0.33.1
+
+- Open LIVE by default in the intercom card and place secondary sections behind a compact More control.
+- Put door control and the latest call next to the live player, group stream controls, and move archive playback ahead of the timeline and expandable options.
+- Added per-camera HLS and RTSP selection for live video in Home Assistant and the Lovelace card.
+- Migrate legacy Devices card URLs and consolidate duplicate Ufanet modules in Lovelace storage. Keep the legacy Devices URL available for YAML-managed dashboards.
+- Retry a transient daily invoice check once after 30 minutes and show the last successful automatic check in the billing card.
+- Verified Android Companion notification delivery and navigation to live video and a previous-day recording using test events fired in Home Assistant.
+- Camera notifications triggered by real Ufanet FCM messages remain experimental. The Android validation started with Home Assistant test events.
+
 ## 0.33.0
 
-- Added the admin-only **Bills** and **Notifications** tabs and standalone cards. They show account balances, SmartMoney invoices and the Ufanet notification journal. Home Assistant checks for unpaid invoices every 24 hours and opens existing checkout links on the payment provider's site.
+- Added the admin-only **Bills** and **Notifications** tabs and standalone cards. They show account balances, SmartMoney invoices and the Ufanet notification journal. Home Assistant checks for unpaid invoices every 24 hours. An invoice awaiting payment can link to an existing checkout on the payment provider's site.
 - Added an opt-in Companion blueprint that opens the matching intercom or standalone camera on **LIVE** or at an event in **ARCHIVE**. Camera events use Home Assistant device IDs. Dashboard navigation was checked on Home Assistant. End-to-end Companion delivery of the new blueprint is still experimental.
 - Fixed FCM decryption for messages with multi-parameter encryption headers and start the listener after the camera platforms are ready.
 - Fixed physical-key renaming to report rejected writes even when Ufanet returns HTTP 200. Refresh remains available during a rename, and the card can load passage history across accessible keys.
 - Added optional direct UCAMS MP4 export for clips of at least 20 seconds after trimming to a recording range. The existing HLS and FFmpeg path handles shorter clips and download failures.
 - Tightened account and camera service permissions and removed raw provider IDs from public call, key passage and motion events. Update event filters to use Home Assistant `device_id` or `intercom_ref`. Bulk device revocation and FCM unregister now require `expected_refs` from the last inventory response.
-- Synchronized Lovelace resource versions with the integration. Manually configured resources should use `/ufanet_intercom/ufanet-archive-card.js?v=0.33.0`.
+- Synchronized Lovelace resource versions with the integration. The upgrade instructions cover manually managed resources and the legacy **Devices** URL. [Lovelace resources](README.md#lovelace-card)
 
 ## 0.32.1
 

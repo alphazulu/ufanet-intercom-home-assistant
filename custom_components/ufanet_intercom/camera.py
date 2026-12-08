@@ -16,6 +16,7 @@ from .archive import UfanetArchiveController
 from .const import DOMAIN
 from .coordinator import UfanetCoordinator
 from .entity import device_info
+from .live_camera import UfanetLiveCamera
 from .private_entities import async_setup_private_camera_entities
 
 _LOGGER = logging.getLogger(__name__)
@@ -51,12 +52,8 @@ async def async_setup_entry(
     )
 
 
-class UfanetIntercomCamera(Camera):
+class UfanetIntercomCamera(UfanetLiveCamera):
     """UCAMS-backed live camera associated with a Ufanet intercom."""
-
-    _attr_has_entity_name = True
-    _attr_translation_key = "camera"
-    _attr_supported_features = CameraEntityFeature.STREAM
 
     def __init__(
         self,
@@ -64,9 +61,8 @@ class UfanetIntercomCamera(Camera):
         api: UfanetApi,
         skud: dict[str, Any],
     ) -> None:
-        super().__init__()
+        super().__init__(api)
         self.coordinator = coordinator
-        self.api = api
         self.skud_id = int(skud["id"])
         self.camera_number = str(skud["cctv_number"])
         self._attr_unique_id = f"{self.skud_id}_camera_{self.camera_number}"
@@ -108,22 +104,6 @@ class UfanetIntercomCamera(Camera):
                 err,
             )
             return None
-
-    async def stream_source(self) -> str | None:
-        """Return a fresh HLS live-stream URL usable by Home Assistant stream/ffmpeg."""
-        try:
-            return await self.api.async_get_hls_url(
-                self.camera_number,
-                stream_number=1,
-            )
-        except UfanetApiError as err:
-            _LOGGER.warning(
-                "Unable to obtain Ufanet HLS stream for %s: %s",
-                self.camera_number,
-                err,
-            )
-            return None
-
 
 class UfanetArchiveCamera(Camera):
     """Virtual camera that plays the selected UCAMS archive interval."""

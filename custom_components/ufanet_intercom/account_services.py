@@ -24,7 +24,7 @@ ACCOUNT_PAGE_SCHEMA = vol.Schema(
 )
 
 
-def resolve_account_api(hass: HomeAssistant, call: ServiceCall) -> UfanetApi:
+def resolve_account(hass: HomeAssistant, call: ServiceCall) -> tuple[str, UfanetApi]:
     """Resolve the loaded account selected explicitly or by its device."""
     entry_id = call.data.get("config_entry_id")
     device_id = call.data.get("device_id")
@@ -35,19 +35,19 @@ def resolve_account_api(hass: HomeAssistant, call: ServiceCall) -> UfanetApi:
             raise ServiceValidationError("Selected Ufanet device was not found")
         device_entries = device.config_entries
     runtimes = hass.data.get(DOMAIN, {})
-    apis = [
-        runtime["api"]
+    accounts = [
+        (key, runtime["api"])
         for key, runtime in runtimes.items()
         if (entry_id is None or key == entry_id)
         and (device_entries is None or key in device_entries)
         and isinstance(runtime, dict)
         and isinstance(runtime.get("api"), UfanetApi)
     ]
-    if not apis:
+    if not accounts:
         raise ServiceValidationError("No matching Ufanet account is loaded")
-    if len(apis) > 1:
+    if len(accounts) > 1:
         raise ServiceValidationError("Select a Ufanet account with config_entry_id")
-    return apis[0]
+    return accounts[0]
 
 
 def optional_account_date(value: Any) -> str | None:
@@ -82,7 +82,7 @@ def _notification_page(payload: Any) -> tuple[list[dict[str, Any]], bool]:
 def async_setup_notification_service(hass: HomeAssistant) -> None:
     """Register the administrator-only notification inbox."""
     async def async_get_notifications(call: ServiceCall) -> ServiceResponse:
-        api = resolve_account_api(hass, call)
+        _, api = resolve_account(hass, call)
         page = call.data["page"]
         try:
             notifications, has_more = _notification_page(await api.async_get_notifications(page))

@@ -1,3 +1,22 @@
+set_live_protocol:
+  name: Set live camera protocol
+  description: Choose the source protocol for live video on an intercom or standalone UCAMS camera.
+  target:
+    entity:
+      domain: camera
+      integration: ufanet_intercom
+  fields:
+    protocol:
+      name: Protocol
+      required: true
+      selector:
+        select:
+          options:
+            - value: hls
+              label: HLS
+            - value: rtsp
+              label: RTSP
+
 get_settings:
   name: Get integration settings
   description: Return the effective Ufanet Intercom Options Flow values for the selected device. Read-only.
@@ -64,7 +83,7 @@ get_archive_url:
 
 get_archive_download_url:
   name: Get archive MP4 download URL
-  description: Export the selected recorded archive interval to a persistent local MP4 file using ffmpeg. The file is stored in Home Assistant Media and can be downloaded through an authenticated media URL.
+  description: Export the selected recording to Home Assistant Media and return an authenticated MP4 download URL. Uses FFmpeg by default and can try direct UCAMS MP4 when enabled.
   fields:
     device_id:
       name: Intercom
@@ -81,7 +100,7 @@ get_archive_download_url:
         datetime:
     duration:
       name: Duration
-      description: Requested MP4 clip duration in seconds. It is clipped at recording gaps before ffmpeg export.
+      description: Requested MP4 clip duration in seconds. It is clipped at recording gaps before export.
       required: false
       default: 300
       selector:
@@ -501,7 +520,7 @@ list_physical_keys:
   fields:
     device_id:
       name: Intercom
-      description: Ufanet Intercom device with physical-key recording support.
+      description: Ufanet intercom whose assigned keys are requested.
       required: true
       selector:
         device:
@@ -537,7 +556,7 @@ get_physical_key_passages:
   fields:
     device_id:
       name: Intercom
-      description: Ufanet Intercom device to which the selected key is assigned.
+      description: Ufanet intercom whose assigned keys are used for the passage history.
       required: true
       selector:
         device:
@@ -549,7 +568,7 @@ get_physical_key_passages:
         text:
     page:
       name: Page
-      description: Zero-based passage-history page. The validation UI requests 25 rows per page.
+      description: Zero-based passage-history page. The provider is asked for 25 rows per page.
       required: false
       default: 0
       selector:
@@ -583,7 +602,7 @@ get_notifications:
           mode: box
 get_billing:
   name: Get bills and balances
-  description: Return Ufanet contract balances and one page of SmartMoney invoices. Requires a Home Assistant administrator.
+  description: Return Ufanet contract balances and one page of SmartMoney invoices, with an existing checkout link when available. Requires a Home Assistant administrator.
   fields:
     config_entry_id:
       name: Ufanet configuration entry ID

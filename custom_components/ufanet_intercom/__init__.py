@@ -50,11 +50,13 @@ from .fcm import (
 )
 from .fcm_key import UfanetFcmManager
 from .firebase_config import UfanetFirebaseConfigError, async_load_firebase_config
+from .frontend_resources import async_ensure_lovelace_module as _async_ensure_lovelace_module
 from .guest_store import UfanetGuestInviteStore
 from .image_status import UfanetLastCallImageStatusManager
 from .key_coordinator import UfanetKeyPassageCoordinator
 from .key_inventory import UfanetApi
 from .key_management import async_setup_key_services
+from .live_camera import async_setup_live_camera_service
 from .options import effective_options
 from .private_services import async_setup_private_camera_services
 from .services import async_setup_services
@@ -64,19 +66,19 @@ _LOGGER = logging.getLogger(__name__)
 _FRONTEND_DIR = Path(__file__).parent / "frontend"
 _ARCHIVE_CARD_PATH = _FRONTEND_DIR / "ufanet-archive-card.js"
 _ARCHIVE_CARD_URL = "/ufanet_intercom/ufanet-archive-card.js"
-_ARCHIVE_CARD_MODULE_URL = f"{_ARCHIVE_CARD_URL}?v=0.33.0"
+_ARCHIVE_CARD_MODULE_URL = f"{_ARCHIVE_CARD_URL}?v=0.33.1"
 _PHYSICAL_KEYS_CARD_PATH = _FRONTEND_DIR / "ufanet-physical-keys-card.js"
 _PHYSICAL_KEYS_CARD_URL = "/ufanet_intercom/ufanet-physical-keys-card.js"
-_PHYSICAL_KEYS_CARD_MODULE_URL = f"{_PHYSICAL_KEYS_CARD_URL}?v=0.33.0"
+_PHYSICAL_KEYS_CARD_MODULE_URL = f"{_PHYSICAL_KEYS_CARD_URL}?v=0.33.1"
 _KEY_HISTORY_CARD_PATH = _FRONTEND_DIR / "ufanet-key-history-card.js"
 _KEY_HISTORY_CARD_URL = "/ufanet_intercom/ufanet-key-history-card.js"
-_KEY_HISTORY_CARD_MODULE_URL = f"{_KEY_HISTORY_CARD_URL}?v=0.33.0"
+_KEY_HISTORY_CARD_MODULE_URL = f"{_KEY_HISTORY_CARD_URL}?v=0.33.1"
 _PRIVATE_CAMERA_CARD_PATH = _FRONTEND_DIR / "ufanet-private-camera-card.js"
 _PRIVATE_CAMERA_CARD_URL = "/ufanet_intercom/ufanet-private-camera-card.js"
-_PRIVATE_CAMERA_CARD_MODULE_URL = f"{_PRIVATE_CAMERA_CARD_URL}?v=0.33.0"
+_PRIVATE_CAMERA_CARD_MODULE_URL = f"{_PRIVATE_CAMERA_CARD_URL}?v=0.33.1"
 _BILLING_CARD_PATH = _FRONTEND_DIR / "ufanet-billing-card.js"
 _BILLING_CARD_URL = "/ufanet_intercom/ufanet-billing-card.js"
-_BILLING_CARD_MODULE_URL = f"{_BILLING_CARD_URL}?v=0.33.0"
+_BILLING_CARD_MODULE_URL = f"{_BILLING_CARD_URL}?v=0.33.1"
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -97,76 +99,6 @@ def _path_is_file(path: Path) -> bool:
     return path.is_file()
 
 
-async def _async_ensure_lovelace_module(hass: HomeAssistant, url: str) -> bool:
-    """Register a card as a Lovelace module when storage resources are writable.
-
-    ``frontend.add_extra_js_url`` is intentionally only a fallback here. Extra JS
-    injection can race Lovelace card construction after a browser refresh, leaving
-    a transient ``Custom element doesn't exist`` / configuration error. A normal
-    Lovelace module resource participates in the dashboard resource-loading phase.
-    """
-    try:
-        lovelace = hass.data.get("lovelace")
-        if lovelace is None:
-            return False
-
-        resources = getattr(lovelace, "resources", None)
-        if resources is None and isinstance(lovelace, dict):
-            resources = lovelace.get("resources")
-        if resources is None:
-            return False
-
-        async_get_info = getattr(resources, "async_get_info", None)
-        if callable(async_get_info):
-            await async_get_info()
-
-        async_items = getattr(resources, "async_items", None)
-        if not callable(async_items):
-            return False
-
-        base_url = str(url).partition("?")[0]
-        existing = next(
-            (
-                item
-                for item in async_items()
-                if str(item.get("url") or "").partition("?")[0] == base_url
-            ),
-            None,
-        )
-
-        if existing is not None:
-            if (
-                str(existing.get("url") or "") == url
-                and str(existing.get("res_type") or "module") == "module"
-            ):
-                return True
-
-            async_update_item = getattr(resources, "async_update_item", None)
-            resource_id = existing.get("id")
-            if not callable(async_update_item) or resource_id is None:
-                return False
-
-            await async_update_item(
-                resource_id,
-                {"res_type": "module", "url": url},
-            )
-            return True
-
-        async_create_item = getattr(resources, "async_create_item", None)
-        if not callable(async_create_item):
-            return False
-
-        await async_create_item({"res_type": "module", "url": url})
-        return True
-    except Exception as err:  # noqa: BLE001 - frontend fallback must stay available
-        _LOGGER.warning(
-            "Could not register Lovelace module %s; using frontend fallback: %s",
-            str(url).partition("?")[0],
-            type(err).__name__,
-        )
-        return False
-
-
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up integration-level services and dashboard frontend resources."""
     guest_invite_store = UfanetGuestInviteStore(hass)
@@ -179,6 +111,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async_setup_key_services(hass)
     async_setup_billing_service(hass)
     async_setup_notification_service(hass)
+    async_setup_live_camera_service(hass)
 
     archive_card_exists = await hass.async_add_executor_job(
         _path_is_file,

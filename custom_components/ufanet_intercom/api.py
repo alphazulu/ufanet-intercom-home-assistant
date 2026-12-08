@@ -79,6 +79,10 @@ class UfanetAuthError(UfanetApiError):
 class UfanetConnectionError(UfanetApiError):
     """The service could not be reached."""
 
+    def __init__(self, *args: object, http_status: int | None = None) -> None:
+        super().__init__(*args)
+        self.http_status = http_status
+
 
 class UfanetResponseError(UfanetApiError):
     """The service returned an unexpected response."""
@@ -898,12 +902,21 @@ class UfanetApi:
 
     async def async_get_hls_url(self, camera_number: str, stream_number: int = 1) -> str:
         """Return a fresh HLS URL for a camera."""
+        return await self._async_get_live_url(camera_number, stream_number, "https", "/index.m3u8")
+
+    async def async_get_rtsp_url(self, camera_number: str, stream_number: int = 1) -> str:
+        """Return the RTSP source used for live video with reduced delay."""
+        return await self._async_get_live_url(camera_number, stream_number, "rtsp", "")
+
+    async def _async_get_live_url(
+        self, camera_number: str, stream_number: int, scheme: str, suffix: str
+    ) -> str:
         camera = await self.async_get_camera(camera_number)
         domain = camera["server"]["domain"]
         token = camera["token_l"]
         number = quote(camera_number, safe="")
         query = urlencode({"token": token, "tracks": f"v{int(stream_number)}a1"})
-        return f"https://{domain}/{number}/index.m3u8?{query}"
+        return f"{scheme}://{domain}/{number}{suffix}?{query}"
 
     async def async_get_snapshot(self, camera_number: str, *, small: bool = False) -> bytes:
         """Return the current JPEG snapshot for a camera."""
@@ -1118,7 +1131,9 @@ class UfanetApi:
         if response.status >= 400:
             if response.status in (400, 404, 422):
                 raise UfanetResponseError(_response_message(response.status, body))
-            raise UfanetConnectionError(_response_message(response.status, body))
+            raise UfanetConnectionError(
+                _response_message(response.status, body), http_status=response.status,
+            )
 
         if not body:
             return {}

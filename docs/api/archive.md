@@ -2,9 +2,7 @@
 
 [Русская версия](archive_RU.md)
 
-> The v0.32.0 release does not change the archive media-server contract or its
-> evidence status. It reuses the same Confirmed ranges/HLS behavior for
-> standalone cameras through privacy-safe Home Assistant services.
+Intercom and standalone cameras share the same recording-range and HLS archive formats. Both support the opt-in direct MP4 export in v0.33.0.
 
 ## Recording ranges
 
@@ -66,11 +64,11 @@ The Android client requests `number` and `token_d` from `cameras/this/`. The req
 
 Enable **Try direct UCAMS MP4 export (experimental)** in the integration options to try this for manual and automatic exports. The integration first clips the request to a contiguous recording range. It keeps the download token in memory and commits the MP4 to Home Assistant Media only after the transfer and basic container validation complete. Provider rejection, an incomplete file or an invalid MP4 falls back to HLS and FFmpeg. Successful new exports report `export_method` as `direct` or `ffmpeg`.
 
-## Working MP4 export strategy
+## HLS and FFmpeg export
 
 **Status: Confirmed in this project**
 
-The Home Assistant integration exports MP4 by:
+The default export uses HLS. Home Assistant also uses this path if the optional direct download is unavailable.
 
 1. validating the requested time window against archive ranges;
 2. opening the archive HLS playlist;

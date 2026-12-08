@@ -118,4 +118,4 @@ The returned media URLs can contain active tokens. Do not paste the response int
 - Physical-key `external_id` and provider `key_id` values are private; do not publish raw key-list responses.
 - Physical-key enrollment/rename/delete are state-changing and intentionally have no copy/paste commands on this page; see [../keys.md](../keys.md) for evidence status and safety notes.
 - Never publish raw analytics responses, provider camera/event IDs, exact event history, or tokens.
-- For archive MP4 export, use the HLS method described in [../archive.md](../archive.md); the arbitrary `.mp4?token=<TOKEN_R>` form returned HTTP 403 in testing.
+- The default MP4 export uses archive HLS and FFmpeg. The optional direct download needs an interval-bound `token_d`. The playback token `token_r` returned HTTP 403 for MP4. [Archive export](../archive.md)

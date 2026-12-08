@@ -136,3 +136,13 @@ If no notification arrives during a real call:
 6. For Android push rejection, enable debug logging for `homeassistant.components.mobile_app.notify`; an FCM error such as `data must only contain string values` points to an invalid actionable-notification payload rather than the Ufanet call trigger.
 
 The integration does not use critical/alarm-stream notifications by default and therefore does not intentionally bypass device Do Not Disturb settings.
+
+## Camera notifications
+
+The optional **Ufanet camera notification** blueprint works with an intercom camera or a standalone UCAMS camera. Enable the integration's FCM mode, then select the Ufanet device, the Companion phone and the Home Assistant view containing that device's `custom:ufanet-intercom-card`. Enter a relative view path such as `/lovelace/0`. [Blueprint](../blueprints/automation/ufanet_intercom/camera_notification.yaml)
+
+The integration resolves the camera within the affected Ufanet account and publishes `ufanet_intercom_camera_notification`. The blueprint listens for the selected Home Assistant `device_id`. The event also contains `view` and `event_epoch`. A push with reason `online` gives `view: live`. A push with reason `archive` requires a Unix timestamp in seconds and gives `view: archive`.
+
+The notification opens the saved view using `url` on iOS and `clickAction` on Android. The matching card opens LIVE or seeks up to 18 seconds before the archive event, staying inside the same contiguous recording range. The card reports when the recording is unavailable. The blueprint carries a navigation link and has no door control.
+
+Test events fired in Home Assistant reached an Android Companion phone on v0.33.1-beta.1. Tapping the live notification opened the intercom feed. Tapping the archive notification opened a recording from the previous day at the requested time. A live test starting with a matching Ufanet FCM message is pending, as is delivery to an iOS device.

@@ -14,7 +14,7 @@ https://<MEDIA_SERVER>/<CAMERA_NUMBER>/archive-<START>-<DURATION>.mp4?token=<TOK
 
 Наблюдаемый результат: **HTTP 403**.
 
-Вместо этого следует использовать archive HLS и remux через ffmpeg. См. [archive_RU.md](archive_RU.md).
+Отклонённый запрос использует токен воспроизведения `token_r`. По умолчанию экспорт выполняется через HLS и FFmpeg. Для прямого MP4 нужен отдельный `token_d`, привязанный к интервалу записи. [Экспорт архива](archive_RU.md)
 
 ## Неправильная схема Authorization
 

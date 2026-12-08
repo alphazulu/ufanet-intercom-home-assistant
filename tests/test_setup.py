@@ -33,6 +33,7 @@ class _FakeResourceCollection:
         self.info_loaded = False
         self.created: list[dict] = []
         self.updated: list[tuple[str, dict]] = []
+        self.deleted: list[str] = []
 
     async def async_get_info(self) -> dict:
         self.info_loaded = True
@@ -52,6 +53,10 @@ class _FakeResourceCollection:
         item.update(data)
         self.updated.append((item_id, dict(data)))
         return item
+
+    async def async_delete_item(self, item_id: str) -> None:
+        self.items[:] = [item for item in self.items if item.get("id") != item_id]
+        self.deleted.append(item_id)
 
 
 @pytest.mark.asyncio
@@ -187,6 +192,41 @@ async def test_lovelace_module_registration_reuses_and_updates_own_resource() ->
     assert await _async_ensure_lovelace_module(hass, _ARCHIVE_CARD_MODULE_URL) is True
     assert resources.created == []
     assert resources.updated == []
+
+
+async def test_lovelace_module_repairs_type_and_skips_duplicate_without_id() -> None:
+    resources = _FakeResourceCollection([
+        {"id": "canonical", "type": "js", "url": _ARCHIVE_CARD_MODULE_URL},
+        {"type": "module", "url": _ARCHIVE_CARD_MODULE_URL.partition("?")[0]},
+    ])
+    hass = SimpleNamespace(data={"lovelace": {"resources": resources}})
+
+    assert await _async_ensure_lovelace_module(hass, _ARCHIVE_CARD_MODULE_URL)
+    assert resources.updated == [
+        ("canonical", {"res_type": "module", "url": _ARCHIVE_CARD_MODULE_URL})
+    ]
+    assert resources.deleted == []
+
+
+async def test_lovelace_module_keeps_registered_module_if_duplicate_delete_fails(caplog):
+    resources = _FakeResourceCollection([
+        {"id": "canonical", "type": "module", "url": _ARCHIVE_CARD_MODULE_URL},
+        {"id": "stale", "type": "module", "url": _ARCHIVE_CARD_MODULE_URL.partition("?")[0]},
+    ])
+    resources.async_delete_item = AsyncMock(side_effect=OSError("read-only duplicate"))
+    hass = SimpleNamespace(data={"lovelace": {"resources": resources}})
+
+    assert await _async_ensure_lovelace_module(hass, _ARCHIVE_CARD_MODULE_URL)
+    resources.async_delete_item.assert_awaited_once_with("stale")
+    assert "Could not remove duplicate Lovelace resource" in caplog.text
+
+
+async def test_lovelace_current_module_is_reused_in_read_only_collection():
+    read_only = SimpleNamespace(async_items=lambda: [
+        {"type": "module", "url": _ARCHIVE_CARD_MODULE_URL},
+    ])
+    hass = SimpleNamespace(data={"lovelace": {"resources": read_only}})
+    assert await _async_ensure_lovelace_module(hass, _ARCHIVE_CARD_MODULE_URL)
 
 
 @pytest.mark.parametrize(

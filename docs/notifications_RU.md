@@ -127,3 +127,13 @@ Waiver действует в обычной trust model Home Assistant, где �
 6. Ошибка Android FCM вида `data must only contain string values` означает некорректный actionable-notification payload, а не проблему Ufanet call trigger.
 
 Интеграция не использует critical/alarm-stream уведомления по умолчанию и не пытается обходить Do Not Disturb.
+
+## Уведомления камер
+
+Дополнительный шаблон **Ufanet camera notification** подходит для камеры домофона и отдельной камеры UCAMS. Включите режим FCM интеграции, затем выберите устройство Уфанет, телефон Companion и панель Home Assistant с карточкой этого устройства `custom:ufanet-intercom-card`. Укажите относительный путь к представлению, например `/lovelace/0`. [Шаблон](../blueprints/automation/ufanet_intercom/camera_notification.yaml)
+
+Интеграция ищет камеру в соответствующем аккаунте Уфанет и публикует событие `ufanet_intercom_camera_notification`. Автоматизация реагирует на выбранный `device_id` Home Assistant. Событие также содержит `view` и `event_epoch`. Для push с причиной `online` передаётся `view: live`. Для `archive` требуется Unix-время в секундах и передаётся `view: archive`.
+
+Для перехода на панель шаблон использует `url` на iOS и `clickAction` на Android. Карточка выбранной камеры открывает LIVE или запись максимум за 18 секунд до события в пределах того же непрерывного участка. Если запись недоступна, карточка сообщит об этом. Уведомление содержит ссылку на панель без действий управления дверью.
+
+В v0.33.1-beta.1 тестовые события Home Assistant дошли до Android Companion. По первому уведомлению открылся прямой эфир домофона, по второму — запись за предыдущий день в заданное время. Остаётся проверить цепочку с реальным FCM-сообщением камеры Уфанет и доставку на iOS.

@@ -14,7 +14,7 @@ https://<MEDIA_SERVER>/<CAMERA_NUMBER>/archive-<START>-<DURATION>.mp4?token=<TOK
 
 Observed result: **HTTP 403**.
 
-Use archive HLS plus ffmpeg remuxing instead. See [archive.md](archive.md).
+The rejected request uses the archive playback token `token_r`. The integration exports through HLS and FFmpeg by default. Direct MP4 requires an interval-bound `token_d`. [Archive export](archive.md)
 
 ## Wrong authorization scheme
 

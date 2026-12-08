@@ -36,13 +36,15 @@ from .fcm_sessions import (
     build_authorized_session_inventory,
     resolve_authorized_session,
 )
+from .frontend_resources import async_ensure_lovelace_module
 
 _LOGGER = logging.getLogger(__name__)
 _AUTHORIZED_DEVICES_CARD_PATH = (
     Path(__file__).parent / "frontend" / "ufanet-authorized-devices-card.js"
 )
 _AUTHORIZED_DEVICES_CARD_URL = "/ufanet_intercom/ufanet-authorized-devices-card.js"
-_AUTHORIZED_DEVICES_CARD_MODULE_URL = f"{_AUTHORIZED_DEVICES_CARD_URL}?v=0.33.0"
+_LEGACY_AUTHORIZED_DEVICES_CARD_URL = "/ufanet_intercom/frontend/ufanet-authorized-devices-card.js"
+_AUTHORIZED_DEVICES_CARD_MODULE_URL = f"{_AUTHORIZED_DEVICES_CARD_URL}?v=0.33.1"
 _FRONTEND_SETUP_GUARD = f"_{DOMAIN}_authorized_devices_frontend_setup"
 
 _REF = vol.All(cv.string, vol.Match(r"^[0-9a-f]{24}$"))
@@ -91,16 +93,16 @@ async def _async_setup_authorized_devices_frontend(hass: HomeAssistant) -> None:
             return
         await hass.http.async_register_static_paths(
             [
-                StaticPathConfig(
-                    _AUTHORIZED_DEVICES_CARD_URL,
-                    str(_AUTHORIZED_DEVICES_CARD_PATH),
-                    False,
-                )
+                StaticPathConfig(path, str(_AUTHORIZED_DEVICES_CARD_PATH), False)
+                for path in (_AUTHORIZED_DEVICES_CARD_URL, _LEGACY_AUTHORIZED_DEVICES_CARD_URL)
             ]
         )
-        # This extension waits for the main custom element with whenDefined(), so
-        # extra-JS injection is safe even if the base Lovelace module loads first.
-        frontend.add_extra_js_url(hass, _AUTHORIZED_DEVICES_CARD_MODULE_URL)
+        registered = await async_ensure_lovelace_module(
+            hass, _AUTHORIZED_DEVICES_CARD_MODULE_URL,
+            legacy_urls=(_LEGACY_AUTHORIZED_DEVICES_CARD_URL,),
+        )
+        if not registered:
+            frontend.add_extra_js_url(hass, _AUTHORIZED_DEVICES_CARD_MODULE_URL)
         _LOGGER.info(
             "Ufanet authorized-device frontend extension URL: %s",
             _AUTHORIZED_DEVICES_CARD_MODULE_URL,

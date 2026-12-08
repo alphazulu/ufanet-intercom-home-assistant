@@ -71,6 +71,19 @@ The integration uses the call `uuid` as the event identity for deduplication. Fo
 
 **Status: Integration behavior, not an API requirement.**
 
+## Android call flows
+
+In Android 4.4.0, the regular call handler starts the SIP session using
+incoming call data and waits for an incoming SIP call.
+
+The **add intercom by handset** flow starts a separate verification call to the
+apartment handset. It checks availability at
+`POST /api/v4/registration_by_tube/check_ability/`, requests the call at
+`POST /api/v4/registration_by_tube/registration_init/` and verifies the code at
+`POST /api/v4/registration_by_tube/registration_verify/`. This flow was identified
+in the application code. It establishes a handset verification workflow for
+adding access.
+
 ## Home Assistant exposure
 
 A confirmed `call-history` row remains the authoritative source for the durable
@@ -81,6 +94,10 @@ The public `ufanet_intercom_call` event and doorbell EventEntity deliberately om
 `preview_url`/`archive_url`. Home Assistant receives safe call metadata plus
 `has_preview` / `has_archive` flags while tokenized media URLs remain private
 runtime data.
+
+In v0.33.0, the call event is published when the metadata arrives. The last-call
+sensor updates media availability after its separate lookup. Filter the bus
+event on the Home Assistant `device_id` or `intercom_ref` when present.
 
 The current integration also feeds the same confirmed event into the Companion
 notification blueprint. Images come from the private HA ImageEntity through

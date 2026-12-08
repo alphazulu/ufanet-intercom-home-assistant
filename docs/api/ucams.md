@@ -83,6 +83,17 @@ Standalone devices use a deterministic opaque Home Assistant reference derived f
 
 On 2026-09-15 the draft Home Assistant path was live-validated through discovery, live HLS, JPEG snapshots, archive navigation, motion timeline/events, MP4 export/library operations and a full Home Assistant restart without reported issues. This validates the integration behavior on the tested account; it does not make the private API a guaranteed public contract.
 
+## Live RTSP
+
+The Android 4.4.0 low-latency setting uses the following form for cameras in
+RTSP mode. Home Assistant can select this source for live video per camera.
+
+```text
+rtsp://<MEDIA_SERVER>/<CAMERA_NUMBER>?token=<TOKEN_L>&tracks=v1a1
+```
+
+The source uses the same UCAMS live token and track selection as HLS.
+
 ## Live HLS
 
 **Status: Confirmed**

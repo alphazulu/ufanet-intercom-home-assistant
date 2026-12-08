@@ -6,7 +6,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from custom_components.ufanet_intercom.authorized_devices import _schedule_authorized_devices_frontend
+from homeassistant.components.lovelace.dashboard import LovelaceStorage
+from homeassistant.components.lovelace.resources import ResourceStorageCollection, ResourceYAMLCollection
+
+from custom_components.ufanet_intercom.authorized_devices import (
+    _AUTHORIZED_DEVICES_CARD_MODULE_URL,
+    _AUTHORIZED_DEVICES_CARD_URL,
+    _LEGACY_AUTHORIZED_DEVICES_CARD_URL,
+    _async_setup_authorized_devices_frontend,
+    _schedule_authorized_devices_frontend,
+)
 
 CARD_PATH = (
     Path(__file__).resolve().parents[1]
@@ -83,3 +92,52 @@ async def test_optional_extension_does_not_prevent_service_setup(stage):
         await hass.async_create_task.call_args.args[0]
     assert hass.http.async_register_static_paths.await_count == int(stage != "missing")
     assert extra.call_count == int(stage == "registered")
+
+
+@pytest.mark.parametrize("canonical_present", [False, True])
+async def test_authorized_device_resource_migrates_writable_lovelace_storage(hass, canonical_present):
+    resources = ResourceStorageCollection(hass, LovelaceStorage(hass, None))
+    legacy = await resources.async_create_item({
+        "url": f"{_LEGACY_AUTHORIZED_DEVICES_CARD_URL}?v=0.32.1", "res_type": "module",
+    })
+    unrelated = await resources.async_create_item({
+        "url": "/local/my-camera-card.js", "res_type": "module",
+    })
+    expected_id = legacy["id"]
+    if canonical_present:
+        canonical = await resources.async_create_item({
+            "url": _AUTHORIZED_DEVICES_CARD_MODULE_URL, "res_type": "module",
+        })
+        expected_id = canonical["id"]
+        await resources.async_create_item({
+            "url": f"{_AUTHORIZED_DEVICES_CARD_URL}?v=0.32.1", "res_type": "module",
+        })
+    hass.data["lovelace"] = SimpleNamespace(resources=resources)
+    http = SimpleNamespace(async_register_static_paths=AsyncMock())
+    with (
+        patch.object(hass, "http", http),
+        patch("custom_components.ufanet_intercom.authorized_devices.frontend.add_extra_js_url") as extra,
+    ):
+        await _async_setup_authorized_devices_frontend(hass)
+    assert {item["id"]: item["url"] for item in resources.async_items()} == {
+        expected_id: _AUTHORIZED_DEVICES_CARD_MODULE_URL,
+        unrelated["id"]: unrelated["url"],
+    }
+    assert {path.url_path for path in http.async_register_static_paths.call_args.args[0]} == {
+        _AUTHORIZED_DEVICES_CARD_URL, _LEGACY_AUTHORIZED_DEVICES_CARD_URL,
+    }
+    extra.assert_not_called()
+
+
+async def test_legacy_yaml_resource_is_served_and_uses_frontend_fallback():
+    legacy = {"url": _LEGACY_AUTHORIZED_DEVICES_CARD_URL, "type": "module"}
+    resources = ResourceYAMLCollection([legacy])
+    hass = SimpleNamespace(
+        data={"lovelace": SimpleNamespace(resources=resources)},
+        http=SimpleNamespace(async_register_static_paths=AsyncMock()),
+        async_add_executor_job=AsyncMock(return_value=True),
+    )
+    with patch("custom_components.ufanet_intercom.authorized_devices.frontend.add_extra_js_url") as extra:
+        await _async_setup_authorized_devices_frontend(hass)
+    assert resources.async_items() == [legacy]
+    extra.assert_called_once_with(hass, _AUTHORIZED_DEVICES_CARD_MODULE_URL)

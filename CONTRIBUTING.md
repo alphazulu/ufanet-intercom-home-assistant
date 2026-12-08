@@ -26,7 +26,7 @@ CI enforces both a protected critical-module coverage threshold and an audit of 
 
 ## Validation-only development / release preparation
 
-The [v0.32.1 hotfix](https://github.com/alphazulu/ufanet-intercom-home-assistant/releases/tag/v0.32.1) addressed HACS review findings for non-blocking time-zone loading and administrator-only guest/shared-access services. The v0.32.0 release and its live-validation evidence remain historical context. Release-facing versions may be synchronized only on an explicitly approved release-preparation branch.
+The current release is v0.33.0. Its exact-commit CI and post-upgrade Home Assistant checks are recorded in the publishing guide. Release-facing versions may be synchronized only on an explicitly approved release-preparation branch. [Publishing guide](PUBLISHING.md#published-v0330)
 
 As of 2026-12-07, [HACS default inclusion PR #10406](https://github.com/hacs/default/pull/10406) is open and awaiting review. HACS custom-repository installation is available; default inclusion is still pending.
 

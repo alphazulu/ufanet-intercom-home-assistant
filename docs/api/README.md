@@ -28,6 +28,7 @@ The integration currently uses three API layers:
    - contract authentication and token refresh;
    - intercom/SKUD discovery and door control;
    - call history;
+   - contract balances and the account notification journal, plus invoices through the separate SmartMoney host;
    - physical keys: confirmed capability/non-empty list/history, selected-key passage filtering and rename, plus live-confirmed enrollment/real FCM completion;
    - guest/shared-access management;
    - FCM registration and authorized-session security management;
@@ -67,6 +68,7 @@ Important distinction:
 ## Reference pages
 
 - [Authentication](auth.md)
+- [Account billing and notifications](account.md)
 - [Intercom / SKUD](intercom.md)
 - [UCAMS camera control and live video](ucams.md)
 - [UCAMS camera analytics](analytics.md)
