@@ -75,6 +75,13 @@ promoted to Confirmed from decompiled-client evidence or green CI alone.
 
 ## Installation
 
+### HACS (recommended)
+
+1. Open HACS, search for **Ufanet Intercom**, and download the integration. No custom repository is required.
+2. Restart Home Assistant.
+3. Go to **Settings → Devices & services → Add integration**.
+4. Select **Ufanet Intercom** and enter the same contract/login and password used by the official application.
+
 ### Manually
 
 1. Copy `custom_components/ufanet_intercom` into your Home Assistant configuration directory:
@@ -82,15 +89,6 @@ promoted to Confirmed from decompiled-client evidence or green CI alone.
 2. Restart Home Assistant.
 3. Go to **Settings → Devices & services → Add integration**.
 4. Search for **Ufanet Intercom** and enter the same contract/login and password used by the official application.
-
-### HACS custom repository
-
-As of 2026-12-07, [HACS default inclusion PR #10406](https://github.com/hacs/default/pull/10406) is open and awaiting review; this repository is not yet included in HACS default. Installation is available through a custom repository:
-
-1. HACS → **Custom repositories**.
-2. Add this GitHub repository as category **Integration**.
-3. Install **Ufanet Intercom**.
-4. Restart Home Assistant and add the integration from **Settings → Devices & services**.
 
 ## Lovelace card
 
