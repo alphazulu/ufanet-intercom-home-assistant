@@ -11,6 +11,7 @@ import asyncio
 import base64
 import json
 import time
+from time import monotonic
 from typing import Any, TypedDict
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
@@ -41,6 +42,8 @@ _SMARTMONEY_BASE_URL = "https://smartmoney.ufanet.ru"
 CALL_PREVIEW_MAX_BYTES = 32 * 1024 * 1024
 KEY_INTERCOM_PAGE_SIZE = 10
 KEY_PASSAGE_PAGE_SIZE = 25
+_UCAMS_AUTH_RETRY_SECONDS = 30
+_UCAMS_ALLOWED_HOSTS = frozenset({"cloud.ucams.ru", "ucams.ufanet.ru", "cams.ufanet.ru"})
 
 
 class PhysicalKey(TypedDict):
@@ -74,6 +77,10 @@ class UfanetApiError(Exception):
 
 class UfanetAuthError(UfanetApiError):
     """Authentication failed or credentials are no longer valid."""
+
+
+class UcamsAuthError(UfanetApiError):
+    """UCAMS rejected authorization; this is not a Ufanet login failure."""
 
 
 class UfanetConnectionError(UfanetApiError):
@@ -151,6 +158,48 @@ def _token_valid_for(token: str | None, seconds: int) -> bool:
     return bool(token) and (exp is None or exp > int(time.time()) + seconds)
 
 
+def _ucams_origin_from_contracts(contracts: Any) -> str:
+    """Select a single trusted regional UCAMS origin from contract metadata."""
+    if not isinstance(contracts, list):
+        raise UfanetResponseError("Unexpected Ufanet contract response")
+    origins: set[str] = set()
+    for contract in contracts:
+        if not isinstance(contract, dict):
+            continue
+        isp = contract.get("isp_org")
+        server = isp.get("cams_server") if isinstance(isp, dict) else None
+        if server is None:
+            continue
+        url = server.get("url") if isinstance(server, dict) else None
+        if url is None and isinstance(server, dict):
+            continue
+        # This origin receives an account credential. Never treat a server-
+        # supplied URL as an arbitrary trusted destination or follow redirects.
+        try:
+            if not isinstance(url, str) or any(c.isspace() or c == "\\" for c in url):
+                raise ValueError
+            parsed = urlsplit(url)
+            if (
+                parsed.scheme != "https"
+                or parsed.hostname not in _UCAMS_ALLOWED_HOSTS
+                or parsed.port not in (None, 443)
+                or parsed.username is not None
+                or parsed.password is not None
+                or parsed.path not in ("", "/")
+                or parsed.query
+                or parsed.fragment
+            ):
+                raise ValueError
+        except ValueError:
+            raise UfanetResponseError("Untrusted UCAMS origin in Ufanet contract response") from None
+        origins.add(f"https://{parsed.hostname}")
+    if len(origins) > 1:
+        raise UfanetResponseError("Multiple UCAMS origins in Ufanet contract response are unsupported")
+    # Older contracts may omit camera server metadata. Keep the historical
+    # default only in that case, not when a returned origin is invalid.
+    return next(iter(origins), UCAMS_BASE_URL)
+
+
 class UfanetApi:
     """Client for the Ufanet SmartHome and UCAMS cloud APIs."""
 
@@ -161,17 +210,19 @@ class UfanetApi:
         password: str,
         *,
         ufanet_base_url: str = UFANET_BASE_URL,
-        ucams_base_url: str = UCAMS_BASE_URL,
+        ucams_base_url: str | None = None,
     ) -> None:
         self._session = session
         self.username = username.upper()
         self._password = password
         self._ufanet_base_url = ufanet_base_url.rstrip("/")
-        self._ucams_base_url = ucams_base_url.rstrip("/")
+        self._ucams_base_url_override = ucams_base_url.rstrip("/") if ucams_base_url else None
+        self._ucams_base_url = self._ucams_base_url_override
 
         self._access_token: str | None = None
         self._refresh_token: str | None = None
         self._ucams_token: str | None = None
+        self._ucams_auth_retry_at = 0.0
         self._camera_cache: dict[str, dict[str, Any]] = {}
 
         self._auth_lock = asyncio.Lock()
@@ -259,6 +310,7 @@ class UfanetApi:
         retry_auth: bool = True,
         base_url: str | None = None,
         auth_failure_statuses: set[int] | None = None,
+        allow_redirects: bool = True,
     ) -> Any:
         await self._ensure_ufanet_access()
         rejected_token = self._access_token
@@ -270,6 +322,7 @@ class UfanetApi:
                 json_body=json_body,
                 auth_kind="ufanet",
                 auth_failure_statuses=auth_failure_statuses,
+                allow_redirects=allow_redirects,
             )
         except UfanetAuthError:
             # A concurrent request may already have refreshed the rejected token.
@@ -286,6 +339,7 @@ class UfanetApi:
                 retry_auth=False,
                 base_url=base_url,
                 auth_failure_statuses=auth_failure_statuses,
+                allow_redirects=allow_redirects,
             )
 
     async def async_get_billing_contracts(self) -> Any:
@@ -805,16 +859,48 @@ class UfanetApi:
             if not self._access_token:
                 raise UfanetAuthError("Ufanet access token is unavailable")
 
-            data = await self._request_json(
-                "POST",
-                f"{self._ucams_base_url}/api/v0/auth/",
-                params={"ttl": UCAMS_TOKEN_TTL},
-                auth_kind="ufanet",
-            )
+            # All cameras share this exchange. Keep failures local to UCAMS
+            # and avoid serially repeating a failed exchange for every waiter.
+            if monotonic() < self._ucams_auth_retry_at:
+                raise UfanetConnectionError("UCAMS authentication is temporarily unavailable")
+
+            if self._ucams_base_url is None:
+                try:
+                    contracts = await self._async_ufanet_json(
+                        "GET", "/api/v0/contract/", allow_redirects=False
+                    )
+                    self._ucams_base_url = _ucams_origin_from_contracts(contracts)
+                except UfanetAuthError:
+                    # A real Ufanet login failure must still trigger reauth.
+                    raise
+                except UfanetApiError:
+                    self._ucams_auth_retry_at = monotonic() + _UCAMS_AUTH_RETRY_SECONDS
+                    raise
+
             try:
-                self._ucams_token = data["token"]
-            except (KeyError, TypeError) as err:
-                raise UfanetResponseError("UCAMS authentication response has no token") from err
+                data = await self._request_json(
+                    "POST",
+                    f"{self._ucams_base_url}/api/v0/auth/",
+                    params={"ttl": UCAMS_TOKEN_TTL},
+                    auth_kind="ufanet",
+                    allow_redirects=False,
+                )
+                token = data.get("token") if isinstance(data, dict) else None
+                if not isinstance(token, str) or not token.strip():
+                    raise UfanetResponseError("UCAMS authentication response has no token")
+            except UfanetAuthError:
+                self._ucams_auth_retry_at = monotonic() + _UCAMS_AUTH_RETRY_SECONDS
+                # Re-discover the origin on a later attempt unless explicitly configured.
+                self._ucams_base_url = self._ucams_base_url_override
+                # The UCAMS endpoint may reject a freshly issued Ufanet JWT.
+                # Only a failure of Ufanet itself can justify account reauth.
+                raise UcamsAuthError("UCAMS token exchange rejected") from None
+            except UfanetApiError:
+                self._ucams_auth_retry_at = monotonic() + _UCAMS_AUTH_RETRY_SECONDS
+                raise
+
+            self._ucams_token = token
+            self._ucams_auth_retry_at = 0.0
             self._camera_cache.clear()
 
     async def _async_ucams_json(
@@ -827,6 +913,7 @@ class UfanetApi:
         retry_auth: bool = True,
     ) -> Any:
         await self._ensure_ucams_auth()
+        rejected_token = self._ucams_token
         try:
             return await self._request_json(
                 method,
@@ -834,13 +921,15 @@ class UfanetApi:
                 params=params,
                 json_body=json_body,
                 auth_kind="ucams",
+                allow_redirects=False,
             )
         except UfanetAuthError:
+            # A concurrent request may already have obtained a new UCAMS token.
+            if self._ucams_token == rejected_token:
+                self._ucams_token = None
+                self._camera_cache.clear()
             if not retry_auth:
-                raise
-            self._ucams_token = None
-            self._camera_cache.clear()
-            await self._ensure_ucams_auth()
+                raise UcamsAuthError("UCAMS request authorization rejected") from None
             return await self._async_ucams_json(
                 method,
                 path,
@@ -1086,6 +1175,7 @@ class UfanetApi:
         json_body: Any = None,
         auth_kind: str | None,
         auth_failure_statuses: set[int] | None = None,
+        allow_redirects: bool = True,
     ) -> Any:
         headers = {"Accept": "application/json"}
         if json_body is not None or method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
@@ -1108,11 +1198,14 @@ class UfanetApi:
                     headers=headers,
                     params=params,
                     json=json_body,
+                    **({"allow_redirects": False} if not allow_redirects else {}),
                 )
                 body = await response.text()
         except (TimeoutError, ClientError) as err:
             raise UfanetConnectionError(str(err)) from err
 
+        if not allow_redirects and 300 <= response.status < 400:
+            raise UfanetResponseError("Unexpected redirect from authenticated API")
         if response.status in (auth_failure_statuses or {401, 403}):
             raise UfanetAuthError(_response_message(response.status, body))
         if response.status >= 400:
