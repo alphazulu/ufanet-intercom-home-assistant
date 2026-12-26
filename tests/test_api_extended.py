@@ -12,12 +12,14 @@ import pytest
 
 from custom_components.ufanet_intercom.api import (
     CALL_PREVIEW_MAX_BYTES,
+    UcamsAuthError,
     UfanetApi,
     UfanetAuthError,
     UfanetCallPreviewError,
     UfanetConnectionError,
     UfanetResponseError,
     _response_message,
+    _ucams_origin_from_contracts,
     normalize_call_preview_url,
 )
 
@@ -785,7 +787,7 @@ async def test_ucams_auth_and_camera_loading_share_in_flight_requests(api):
 async def test_ucams_auth_fails_after_one_retry(api):
     api._ensure_ucams_auth = AsyncMock()
     api._request_json = AsyncMock(side_effect=UfanetAuthError("expired"))
-    with pytest.raises(UfanetAuthError):
+    with pytest.raises(UcamsAuthError):
         await api._async_ucams_json("GET", "/fixture")
     assert api._request_json.await_count == 2
 
@@ -838,3 +840,152 @@ async def test_confirmed_relay_result_is_accepted_without_retry(api):
     assert await api.async_open_door(7) is None
     assert api._async_ufanet_json.await_count == 1
     assert not api._async_ufanet_json.await_args.kwargs["retry_auth"]
+
+
+@pytest.mark.parametrize("status", [401, 403, 503])
+async def test_ucams_exchange_failure_keeps_ufanet_auth_and_shares_cooldown(
+    api, monkeypatch, status
+):
+    # Use real _request_json and mock only HTTP I/O. Both Ufanet JWTs are
+    # deliberately fresh; a provider-side UCAMS rejection cannot revoke them.
+    access = _jwt(4_000_000_000)
+    refresh = "fixture-refresh"
+    api._access_token = access
+    api._refresh_token = refresh
+    now = [100.0]
+    monkeypatch.setattr("custom_components.ufanet_intercom.api.monotonic", lambda: now[0])
+
+    def reply(http_status, payload):
+        response = MagicMock(status=http_status)
+        response.text = AsyncMock(return_value=json.dumps(payload))
+        return response
+
+    api._session.request = AsyncMock(side_effect=[
+        reply(status, {"detail": "fixture rejection"}),
+        reply(200, {"ok": True}),
+        reply(200, {"token": "fresh-ucams"}),
+        reply(200, {"results": []}),
+    ])
+    # Concurrent requests share one failed token exchange; none refreshes the
+    # valid account JWT or starts a Ufanet password login.
+    results = await asyncio.gather(*(
+        api._async_ucams_json("POST", "/api/v0/cameras/my/")
+        for _ in range(3)
+    ), return_exceptions=True)
+    assert isinstance(results[0], UcamsAuthError if status in (401, 403) else UfanetConnectionError)
+    assert all(isinstance(result, UfanetConnectionError) for result in results[1:])
+    assert not any(isinstance(result, UfanetAuthError) for result in results)
+    assert api._session.request.await_count == 1
+    assert api._session.request.await_args.kwargs["headers"]["Authorization"] == f"JWT {access}"
+    assert api._access_token == access
+    assert api._refresh_token == refresh
+    assert api._ucams_token is None
+
+    # Ordinary Ufanet requests remain usable during UCAMS cooldown.
+    assert await api.async_get_billing_contracts() == {"ok": True}
+    now[0] += 29
+    with pytest.raises(UfanetConnectionError, match="temporarily unavailable"):
+        await api._async_ucams_json("POST", "/api/v0/cameras/my/")
+    assert api._session.request.await_count == 2
+
+    # A subsequent successful exchange resumes normal media authorization.
+    now[0] += 1
+    assert await api._async_ucams_json("POST", "/api/v0/cameras/my/") == {"results": []}
+    assert api._session.request.await_count == 4
+    assert api._session.request.await_args.kwargs["headers"]["Authorization"] == "Bearer fresh-ucams"
+    assert api._ucams_token == "fresh-ucams"
+    assert api._ucams_auth_retry_at == 0.0
+
+
+async def test_ucams_retry_preserves_concurrently_refreshed_media_token(api):
+    api._ucams_token = "old-token"
+    api._ensure_ucams_auth = AsyncMock()
+
+    async def request(*args, **kwargs):
+        api._ucams_token = "concurrent-new-token"
+        api._camera_cache["fixture"] = {"number": "fixture"}
+        raise UfanetAuthError("rejected old media token")
+
+    api._request_json = AsyncMock(side_effect=request)
+    with pytest.raises(UcamsAuthError):
+        await api._async_ucams_json("GET", "/fixture", retry_auth=False)
+    assert api._ucams_token == "concurrent-new-token"
+    assert api._camera_cache == {"fixture": {"number": "fixture"}}
+    assert api._request_json.await_count == 1
+
+
+def _contract(url):
+    return {"isp_org": {"cams_server": {"url": url}}}
+
+
+def _http_response(status, payload):
+    response = MagicMock(status=status)
+    response.text = AsyncMock(return_value=json.dumps(payload))
+    return response
+
+
+@pytest.mark.parametrize("url", [
+    "https://ucams.ufanet.ru.evil.invalid", "https://evil.invalid", "http://ucams.ufanet.ru",
+    "https://ucams.ufanet.ru:444", "https://user@ucams.ufanet.ru", "https://ucams.ufanet.ru/x",
+    "https://ucams.ufanet.ru/?q=1", "https://ucams.ufanet.ru/#fragment",
+    "https://ucams.ufanet.ru\\@evil.invalid", " https://ucams.ufanet.ru", "", 42,
+])
+def test_contract_discovery_rejects_untrusted_ucams_origins(url):
+    with pytest.raises(UfanetResponseError, match="Untrusted UCAMS origin"):
+        _ucams_origin_from_contracts([_contract(url)])
+
+
+def test_contract_discovery_handles_missing_duplicates_and_multiple_regions():
+    assert _ucams_origin_from_contracts([{}, {"isp_org": None}, _contract(None)]) == "https://cloud.ucams.ru"
+    assert _ucams_origin_from_contracts([_contract("https://ucams.ufanet.ru/"), _contract("https://UCAMS.UFANET.RU:443")]) == "https://ucams.ufanet.ru"
+    assert _ucams_origin_from_contracts([_contract("https://cams.ufanet.ru")]) == "https://cams.ufanet.ru"
+    with pytest.raises(UfanetResponseError, match="Multiple UCAMS origins"):
+        _ucams_origin_from_contracts([_contract("https://ucams.ufanet.ru"), _contract("https://cloud.ucams.ru")])
+    with pytest.raises(UfanetResponseError, match="Unexpected Ufanet contract response"):
+        _ucams_origin_from_contracts({"unexpected": []})
+
+
+async def test_default_api_discovers_regional_ucams_and_disables_redirects():
+    session = MagicMock()
+    session.request = AsyncMock(side_effect=[
+        _http_response(200, [_contract("https://ucams.ufanet.ru/")]),
+        _http_response(200, {"token": "media-fixture"}),
+        _http_response(200, {"results": []}),
+        _http_response(200, {"results": []}),
+    ])
+    api = UfanetApi(session, "fixture", "fixture")
+    api._access_token = "ufanet-fixture"
+    assert await api._async_ucams_json("POST", "/api/v0/cameras/my/") == {"results": []}
+    assert await api._async_ucams_json("POST", "/api/v0/cameras/this/") == {"results": []}
+    assert [call.args for call in session.request.await_args_list] == [
+        ("GET", "https://dom.ufanet.ru/api/v0/contract/"),
+        ("POST", "https://ucams.ufanet.ru/api/v0/auth/"),
+        ("POST", "https://ucams.ufanet.ru/api/v0/cameras/my/"),
+        ("POST", "https://ucams.ufanet.ru/api/v0/cameras/this/"),
+    ]
+    assert [call.kwargs["headers"]["Authorization"] for call in session.request.await_args_list] == [
+        "JWT ufanet-fixture", "JWT ufanet-fixture", "Bearer media-fixture", "Bearer media-fixture"
+    ]
+    assert all(call.kwargs["allow_redirects"] is False for call in session.request.await_args_list)
+    assert session.request.await_args_list[1].kwargs["params"] == {"ttl": 20800}
+
+
+async def test_unsafe_discovered_origin_is_never_contacted():
+    session = MagicMock()
+    session.request = AsyncMock(return_value=_http_response(200, [_contract("https://evil.invalid")]))
+    api = UfanetApi(session, "fixture", "fixture")
+    api._access_token = "ufanet-fixture"
+    with pytest.raises(UfanetResponseError, match="Untrusted UCAMS origin"):
+        await api._ensure_ucams_auth()
+    assert session.request.await_count == 1
+    assert session.request.await_args.args[1] == "https://dom.ufanet.ru/api/v0/contract/"
+
+
+async def test_ucams_exchange_refuses_redirect_even_with_token_payload(api):
+    api._access_token = "fresh-ufanet-fixture"
+    api._session.request = AsyncMock(return_value=_http_response(302, {"token": "not-trusted"}))
+    with pytest.raises(UfanetResponseError, match="Unexpected redirect"):
+        await api._ensure_ucams_auth()
+    assert api._ucams_token is None
+    assert api._session.request.await_count == 1
+    assert api._session.request.await_args.kwargs["allow_redirects"] is False
