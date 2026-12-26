@@ -18,6 +18,7 @@ from homeassistant.helpers.storage import Store
 from .account_services import ACCOUNT_PAGE_SCHEMA, optional_account_date, resolve_account_api
 from .api import UfanetApi, UfanetApiError, UfanetResponseError
 from .const import DOMAIN
+from .contract_details import async_setup_contract_details_service
 
 SERVICE_GET_BILLING = "get_billing"
 _PAYMENT_PORTAL = "https://my.ufanet.ru/login"
@@ -194,3 +195,5 @@ def async_setup_billing_service(hass: HomeAssistant) -> None:
         schema=ACCOUNT_PAGE_SCHEMA,
         supports_response=SupportsResponse.ONLY,
     )
+
+    async_setup_contract_details_service(hass)

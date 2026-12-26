@@ -604,3 +604,19 @@ get_billing:
           min: 1
           step: 1
           mode: box
+
+get_contract_details:
+  name: Get detailed contracts and payment alerts
+  description: Read authorized Ufanet contract service tariffs, paid periods and payment warning candidates. Administrator only.
+  fields:
+    config_entry_id:
+      name: Ufanet configuration entry ID
+      description: Select the Ufanet account when multiple accounts are configured.
+      selector:
+        text:
+    device_id:
+      name: Ufanet device
+      description: Resolve the Ufanet account associated with this device.
+      selector:
+        device:
+          integration: ufanet_intercom

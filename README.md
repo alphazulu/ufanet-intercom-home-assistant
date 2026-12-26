@@ -229,6 +229,24 @@ The background check reads invoices on first start and every 24 hours. An unpaid
 
 Billing information is available to Home Assistant administrators. Use the official Ufanet account for payments, or open the hosted T-Bank checkout when an unpaid invoice already includes a supported link. Home Assistant requests billing data when the card is opened and **Load** or **Refresh** is selected. Payment details and confirmation stay on the payment site. [Ufanet payment options](https://help.ufanet.ru/balance/pay2)
 
+
+### Contract service details
+
+Use the administrator-only service `ufanet_intercom.get_contract_details` to read the available contracts, service status, tariffs, costs, and paid-period end times. The independent card can show all contracts or automatically select the contracts whose provider address matches an explicit address:
+
+```yaml
+type: custom:ufanet-contract-details-card
+# Optional: select the full provider address without hard-coding account numbers.
+# address: "Example City, Example Street, 1"
+# config_entry_id: "<HA configuration entry ID>"
+```
+
+Select **Load** or **Refresh**. The all-contract view includes the balance-only entries even when service details are unavailable. Address matching normalizes letter case, spaces and comma spacing; it does not guess equivalent addresses. Payment candidates appear first. Existing invoice and notification cards are unchanged.
+
+The read-only service returns a 3-minute cached complete response, or explicit unavailable rows for partial results. The `alerts` list estimates a shortage only for positive-cost services near the end of their paid period (within 3 days); a provider recommendation, when positive, also qualifies. A recently disabled service with a positive provider recommendation can qualify. `signature` is an opaque stable hash of contract, service, local due date and alert state for deduplication. Use an HA automation on a daily time trigger: call the service with `response_variable`, require `complete: true`, compare `signature` to the last saved value, and send a notification only when the non-empty signature differs. Clear the saved signature when a complete check returns no alerts. Partial responses never produce or clear payment warnings. No payments, renewals, or service changes are performed.
+
+The service calls the provider's authorized contract index and then reads the detail endpoint (a read-only POST) for each discovered reference. It returns only display fields to administrators; raw provider identifiers, phone numbers, tokens and unrelated financial records are not exposed. The computed shortage is an estimate, not an invoice or payment request; verify actual amounts in the official account.
+
 ## Ufanet notifications
 
 Open **Notifications** in the intercom card and select **Load** to see notification titles, messages and timestamps from the associated Ufanet account. This journal requires a Home Assistant administrator.

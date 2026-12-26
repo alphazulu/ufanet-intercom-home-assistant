@@ -1,7 +1,8 @@
 (() => {
   const billingTag = "ufanet-billing-card";
   const notificationsTag = "ufanet-notifications-card";
-  if (customElements.get(billingTag) && customElements.get(notificationsTag)) return;
+  const detailsTag = "ufanet-contract-details-card";
+  if (customElements.get(billingTag) && customElements.get(notificationsTag) && customElements.get(detailsTag)) return;
 
   const labels = {
     ru: {
@@ -83,6 +84,7 @@
     small { display: block; margin-top: 3px; }
     .notification-body { margin-top: 5px; white-space: pre-wrap; }
     strong { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .payment-attention { border-left: 3px solid var(--warning-color, #e4a11b); padding-left: 10px; }
     button, a { color: var(--primary-color); }
     button { font: inherit; background: transparent; padding: 6px 10px;
       border: 1px solid var(--divider-color); border-radius: 6px; cursor: pointer; }
@@ -289,9 +291,155 @@
     }
   }
 
+  const detailLabels = {
+    ru: {
+      title: "Услуги и сроки оплаты Уфанет",
+      attention: "Требуется внимание",
+      recommend: "Рекомендовано пополнить",
+      details: "Детали услуг недоступны",
+      incomplete: "Рекомендации основаны на доступных данных. Часть детализации недоступна.",
+      noAddress: "Адрес не возвращён",
+      noMatch: "Для указанного адреса договоры не найдены.",
+      period: "Оплаченный период до",
+      count: "Договоров",
+      balance: "Остаток",
+      noServices: "Услуги не указаны",
+    },
+    en: {
+      title: "Ufanet services and paid periods",
+      attention: "Needs attention",
+      recommend: "Recommended top-up",
+      details: "Service details unavailable",
+      incomplete: "Recommendations use available data. Some details are unavailable.",
+      noAddress: "Address not returned",
+      noMatch: "No contracts match the configured address.",
+      period: "Paid period ends",
+      count: "Contracts",
+      balance: "Balance",
+      noServices: "No services reported",
+    },
+  };
+
+  function normalizedAddress(address) {
+    return typeof address === "string"
+      ? address.normalize("NFC").trim().replace(/\s+/g, " ").replace(/\s*,\s*/g, ",").toLocaleLowerCase()
+      : "";
+  }
+
+  class UfanetContractDetailsCard extends UfanetAccountCard {
+    async _load() {
+      if (this._busy || !this._hass?.user?.is_admin) return;
+      const request = ++this._request;
+      this._busy = true;
+      this._error = false;
+      this._render();
+      const serviceData = {};
+      if (this._config.config_entry_id) serviceData.config_entry_id = this._config.config_entry_id;
+      if (this._config.device_id) serviceData.device_id = this._config.device_id;
+      const call = (service, data) => this._hass.callWS({
+        type: "call_service",
+        domain: "ufanet_intercom",
+        service,
+        service_data: data,
+        return_response: true,
+      });
+      try {
+        const [detailResult, summaryResult] = await Promise.allSettled([
+          call("get_contract_details", serviceData),
+          call("get_billing", { ...serviceData, page: 1 }),
+        ]);
+        if (request !== this._request) return;
+        const details = detailResult.status === "fulfilled" ? detailResult.value.response : null;
+        const summary = summaryResult.status === "fulfilled" ? summaryResult.value.response : null;
+        if (!Array.isArray(details?.contracts) && !Array.isArray(summary?.contracts)) throw Error("Unavailable");
+        const rows = new Map((Array.isArray(summary?.contracts) ? summary.contracts : []).filter(row => typeof row?.title === "string")
+          .map(row => [row.title, { title: row.title, balance: row.balance, available: false, services: [] }]));
+        for (const row of Array.isArray(details?.contracts) ? details.contracts : []) {
+          if (typeof row?.title !== "string") continue;
+          const previous = rows.get(row.title);
+          rows.set(row.title, { ...row, balance: row.balance ?? previous?.balance ?? null });
+        }
+        const address = normalizedAddress(this._config.address);
+        const contracts = [...rows.values()].filter(row => !address || normalizedAddress(row.address) === address);
+        const titles = new Set(contracts.map(row => row.title));
+        const alerts = new Set((Array.isArray(details?.alerts) ? details.alerts : []).filter(row => titles.has(row?.title)).map(row => row.title));
+        this._data = { contracts, alerts, complete: details?.complete === true && Array.isArray(summary?.contracts) && contracts.every(row => row.available) };
+      } catch {
+        if (request === this._request) this._error = true;
+      } finally {
+        if (request === this._request) {
+          this._busy = false;
+          this._render();
+        }
+      }
+    }
+
+    _render() {
+      if (!this.isConnected || !this._config || !this._hass) return;
+      this._card.replaceChildren();
+      const language = this._hass.language?.split("-")[0] === "ru" ? "ru" : "en";
+      const text = labels[language], detail = detailLabels[language];
+      const main = element(this._card, "main");
+      const header = element(main, "header");
+      element(header, "h2", this._config.title || detail.title);
+      if (!this._hass.user?.is_admin) {
+        element(main, "p", text.admin);
+        return;
+      }
+      button(header, this._data ? text.refresh : text.load, () => this._load(), this._busy);
+      if (this._busy || this._error) {
+        element(main, "p", this._busy ? text.loading : text.error).setAttribute("role", "status");
+      }
+      const data = this._data;
+      if (!data) return;
+      if (!data.complete) element(main, "p", detail.incomplete);
+      const money = new Intl.NumberFormat(language, { style: "currency", currency: "RUB" });
+      const formatMoney = value => value !== null && value !== undefined && value !== "" && Number.isFinite(Number(value))
+        ? money.format(Number(value)) : text.unavailable;
+      const dateOptions = { dateStyle: "medium", timeStyle: "short" };
+      if (this._hass.config?.time_zone) dateOptions.timeZone = this._hass.config.time_zone;
+      const date = new Intl.DateTimeFormat(language, dateOptions);
+      const needs = contract => Number(contract.recommended) > 0 || data.alerts.has(contract.title);
+      const next = contract => Math.min(...(contract.services || []).filter(service => service.status_code === 0 && Number(service.cost) > 0 && Number.isFinite(service.period_end)).map(service => service.period_end));
+      const rows = [...data.contracts].sort((a, b) => Number(needs(b)) - Number(needs(a)) || Number(b.available) - Number(a.available) || next(a) - next(b) || a.title.localeCompare(b.title));
+      element(main, "h3", `${detail.count}: ${rows.length} · ${detail.attention}: ${rows.filter(needs).length}`);
+      if (!rows.length) element(main, "p", this._config.address ? detail.noMatch : text.noContracts);
+      const list = element(main, "ul");
+      for (const contract of rows) {
+        const item = element(list, "li");
+        if (needs(contract)) item.className = "payment-attention";
+        const row = element(item, "div");
+        row.className = "row";
+        const info = element(row, "div");
+        element(info, "h3", contract.title);
+        element(info, "small", contract.address || detail.noAddress);
+        element(row, "strong", `${detail.balance}: ${formatMoney(contract.balance)}`);
+        if (!contract.available) element(item, "small", detail.details);
+        else if (!contract.services?.length) element(item, "small", detail.noServices);
+        else for (const service of contract.services) {
+          const line = element(item, "div");
+          line.className = "row";
+          const desc = element(line, "div");
+          element(desc, "span", service.name);
+          const parts = [service.tariff, service.speed, service.status].filter(Boolean);
+          if (parts.length) element(desc, "small", parts.join(" · "));
+          if (Number.isFinite(service.period_end)) element(desc, "small", `${detail.period}: ${date.format(new Date(service.period_end * 1000))}`);
+          element(line, "strong", formatMoney(service.cost));
+        }
+        if (Number(contract.recommended) > 0) element(item, "strong", `${detail.recommend}: ${formatMoney(contract.recommended)}`);
+        else if (data.alerts.has(contract.title)) element(item, "strong", detail.attention);
+      }
+      paymentLink(main, "https://my.ufanet.ru/login", text.portal);
+    }
+  }
+
   if (!customElements.get(billingTag)) {
     customElements.define(billingTag, class extends UfanetAccountCard {});
     (window.customCards ??= []).push({ type: billingTag, name: "Ufanet bills and payments" });
+  }
+  if (!customElements.get(detailsTag)) {
+    customElements.define(detailsTag, UfanetContractDetailsCard);
+    (window.customCards ??= []).push({ type: detailsTag, name: "Ufanet contract service details" });
   }
   if (!customElements.get(notificationsTag)) {
     customElements.define(notificationsTag, class extends UfanetAccountCard {});
