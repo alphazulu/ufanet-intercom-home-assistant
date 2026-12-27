@@ -24,6 +24,7 @@ from .api import UfanetAuthError, UfanetConnectionError, UfanetResponseError
 from .archive import UfanetArchiveController
 from .auto_export import UfanetCallAutoSaveManager
 from .billing import async_monitor_billing, async_remove_billing_state, async_setup_billing_service
+from .call_feed import async_setup_call_feed_service
 from .camera_notifications import async_publish_camera_notification
 from .const import (
     CALL_UPDATE_MODE_FCM,
@@ -179,6 +180,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async_setup_key_services(hass)
     async_setup_billing_service(hass)
     async_setup_notification_service(hass)
+    async_setup_call_feed_service(hass)
 
     archive_card_exists = await hass.async_add_executor_job(
         _path_is_file,
