@@ -59,6 +59,9 @@
   },
   "entity": {
     "binary_sensor": {
+      "fcm_fallback": {
+        "name": "FCM fallback polling"
+      },
       "incoming_call": {
         "name": "Incoming call"
       }
@@ -105,6 +108,40 @@
       }
     },
     "sensor": {
+      "fcm_health": {
+        "name": "FCM health",
+        "state": {
+          "polling": "Polling",
+          "configuration_error": "Configuration error",
+          "healthy": "Healthy",
+          "fallback": "Fallback polling",
+          "error": "Error"
+        }
+      },
+      "fcm_transport": {
+        "name": "FCM transport"
+      },
+      "fcm_reconnects": {
+        "name": "FCM reconnects"
+      },
+      "fcm_failures": {
+        "name": "FCM consecutive failures"
+      },
+      "fcm_pushes": {
+        "name": "FCM pushes"
+      },
+      "fcm_sip_pushes": {
+        "name": "FCM SIP pushes"
+      },
+      "fcm_last_sip_push": {
+        "name": "Last SIP push"
+      },
+      "fcm_last_push": {
+        "name": "Last FCM push"
+      },
+      "fcm_polling_interval": {
+        "name": "Call polling interval"
+      },
       "last_call": {
         "name": "Last call"
       },

@@ -13,6 +13,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import DOMAIN
 from .coordinator import UfanetCallCoordinator, UfanetCoordinator
 from .entity import device_info
+from .fcm_diagnostics import SENSOR_KEYS, UfanetFcmSensor, diagnostics_coordinator
 from .key_coordinator import UfanetKeyPassageCoordinator
 
 
@@ -43,6 +44,10 @@ async def async_setup_entry(
             if skud.get("cctv_number")
         ]
     )
+
+    fcm = diagnostics_coordinator(hass, entry)
+    if fcm is not None:
+        async_add_entities(UfanetFcmSensor(fcm, entry, key) for key in SENSOR_KEYS)
 
     added_key_ids: set[int] = set()
 
