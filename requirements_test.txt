@@ -10,3 +10,7 @@ PyTurboJPEG==1.8.3
 av==17.0.1
 numpy==2.3.2
 firebase-messaging==0.4.5
+
+# Home Assistant 2026.8.1 bluetooth manifest; newer releases removed recover_adapter.
+# Test fixture dependency only, not a runtime integration requirement.
+habluetooth==6.26.5
