@@ -75,12 +75,18 @@ promoted to Confirmed from decompiled-client evidence or green CI alone.
 
 ## Installation
 
-### HACS (recommended)
+### Home Assistant Marketplace (recommended, 2026.11+)
 
-1. Open HACS, search for **Ufanet Intercom**, and download the integration. No custom repository is required.
-2. Restart Home Assistant.
-3. Go to **Settings → Devices & services → Add integration**.
-4. Select **Ufanet Intercom** and enter the same contract/login and password used by the official application.
+1. Open **Settings → Marketplace** and search for **Ufanet Intercom**.
+2. Open the integration, choose **Install**, confirm the version, and restart Home Assistant if requested.
+3. If setup does not open automatically, go to **Settings → Devices & services → Add integration**.
+4. Select **Ufanet Intercom** and enter the contract/login and password used by the official application.
+
+No separate HACS installation or custom repository is needed. Starting with Home Assistant 2026.11, Marketplace replaces HACS and migrates existing installations automatically. Updates are available under **Settings → Updates**. See the [official Marketplace documentation](https://www.home-assistant.io/integrations/marketplace/).
+
+### HACS (Home Assistant 2026.8–2026.10)
+
+On these older supported Home Assistant versions, search for **Ufanet Intercom** in HACS, download the integration, restart Home Assistant, and add it in **Settings → Devices & services**.
 
 ### Manually
 
@@ -255,7 +261,7 @@ Administrators can use `ufanet_intercom.get_billing_history` (1–12 calendar mo
 type: custom:ufanet-billing-history-card
 ```
 
-Contract details and history use a 24-hour in-memory cache and a shared on-demand balance check (at most once per 30 minutes). Changes in the contract list or monetary balances invalidate the cache. Refresh forces a new fetch. The existing billing service accepts optional `include_invoices: false` for balance-only requests. Payment actions are not automated.
+Contract details and history default to a 24-hour in-memory cache and a shared on-demand balance check (30 minutes). In the integration options, configure the balance-check interval (5–1440 minutes) and full cache lifetime (1–72 hours) per account. The effective balance-check interval cannot exceed the full cache lifetime. Changes in the contract list or monetary balances invalidate the cache. Refresh forces a new fetch. The existing billing service accepts optional `include_invoices: false` for balance-only requests. Payment actions are not automated.
 
 ## Ufanet notifications
 

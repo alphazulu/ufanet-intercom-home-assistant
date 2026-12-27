@@ -20,7 +20,7 @@ from .account_services import resolve_account_api
 from .contract_details import _index
 from .api import UfanetApiError
 from .const import DOMAIN
-from .balance_cache import FULL_TTL, balance_snapshot
+from .balance_cache import balance_snapshot, cache_limits
 
 _BASE = "https://my.ufanet.ru/api/v0"
 _INDEX = "/contract_info/get_all_contract/"
@@ -167,7 +167,7 @@ async def _history(api, now, months, force=False):
     async with lock:
         snapshot = await balance_snapshot(api, force)
         cached = _CACHE.get(api)
-        if not force and cached and cached[0]==tuple(keys) and cached[1]==snapshot["generation"] and monotonic()-cached[2]<FULL_TTL:
+        if not force and cached and cached[0]==tuple(keys) and cached[1]==snapshot["generation"] and monotonic()-cached[2]<cache_limits(api)[1]:
             return {**cached[3], "balance_checked_at": snapshot["checked_at"], "cached": True}
         data = await _fetch(api,keys,start,end)
         if data["complete"]:

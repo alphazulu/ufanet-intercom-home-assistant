@@ -127,3 +127,22 @@ async def test_duplicate_username_aborts(hass) -> None:
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
+
+
+def test_billing_cache_option_schema_validates_bounds():
+    import voluptuous as vol
+    from custom_components.ufanet_intercom.config_flow import OPTIONS_SCHEMA
+    from custom_components.ufanet_intercom.const import CONF_BILLING_CACHE_HOURS, CONF_BILLING_PROBE_MINUTES, CONF_FCM_CONFIG_PATH
+    from custom_components.ufanet_intercom.options import DEFAULT_OPTIONS
+
+    old_options = {key: value for key, value in DEFAULT_OPTIONS.items()
+                   if key not in (CONF_FCM_CONFIG_PATH, CONF_BILLING_PROBE_MINUTES, CONF_BILLING_CACHE_HOURS)}
+    validated = OPTIONS_SCHEMA(old_options)
+    assert validated[CONF_BILLING_PROBE_MINUTES] == 30
+    assert validated[CONF_BILLING_CACHE_HOURS] == 24
+    for key, invalid in ((CONF_BILLING_PROBE_MINUTES, 4), (CONF_BILLING_PROBE_MINUTES, 1441),
+                         (CONF_BILLING_CACHE_HOURS, 0), (CONF_BILLING_CACHE_HOURS, 73)):
+        with pytest.raises(vol.Invalid):
+            OPTIONS_SCHEMA({**old_options, key: invalid})
+    custom = OPTIONS_SCHEMA({**old_options, CONF_BILLING_PROBE_MINUTES: 60, CONF_BILLING_CACHE_HOURS: 12})
+    assert custom[CONF_BILLING_PROBE_MINUTES] == 60 and custom[CONF_BILLING_CACHE_HOURS] == 12

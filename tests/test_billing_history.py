@@ -192,3 +192,36 @@ async def test_history_never_follows_login_redirect(monkeypatch):
         await billing_history._fetch(SimpleNamespace(username="example", _password="synthetic"), [MONTH], 0, 100)
     assert len(session.calls) == 2
     assert session.calls[1][2]["allow_redirects"] is False
+
+
+async def test_configurable_cache_limits_are_per_account(monkeypatch):
+    from custom_components.ufanet_intercom.const import CONF_BILLING_CACHE_HOURS, CONF_BILLING_PROBE_MINUTES
+    clock = [1000.0]
+    for module in (balance_cache, contract_details, billing_history):
+        monkeypatch.setattr(module, "monotonic", lambda: clock[0])
+    api = UfanetApi(SimpleNamespace(request=AsyncMock()), "synthetic", "example")
+    other = UfanetApi(SimpleNamespace(request=AsyncMock()), "other", "example")
+    probe = AsyncMock(return_value=[{"title": REF["title"], "balance": 10}])
+    monkeypatch.setattr(api, "async_get_billing_contracts", probe)
+    balance_cache.configure_billing_cache(api, {CONF_BILLING_PROBE_MINUTES: 5, CONF_BILLING_CACHE_HOURS: 1})
+    assert balance_cache.cache_limits(api) == (300, 3600)
+    assert balance_cache.cache_limits(other) == (1800, 86400)
+    fetch_detail = AsyncMock(return_value={"complete": True, "contracts": []})
+    fetch_history = AsyncMock(return_value={"complete": True})
+    monkeypatch.setattr(contract_details, "_fetch", fetch_detail)
+    monkeypatch.setattr(billing_history, "_fetch", fetch_history)
+    async def load():
+        return await asyncio.gather(contract_details._details(api, ZoneInfo("UTC")),
+                                    billing_history._history(api, NOW, 12))
+    await load()
+    clock[0] += 299
+    assert all(x["cached"] for x in await load())
+    assert probe.await_count == 1
+    clock[0] += 1
+    assert all(x["cached"] for x in await load())
+    assert probe.await_count == 2
+    clock[0] += 3300
+    assert not any(x["cached"] for x in await load())
+    assert fetch_detail.await_count == fetch_history.await_count == 2
+    balance_cache.configure_billing_cache(other, {CONF_BILLING_PROBE_MINUTES: 1440, CONF_BILLING_CACHE_HOURS: 1})
+    assert balance_cache.cache_limits(other) == (3600, 3600)

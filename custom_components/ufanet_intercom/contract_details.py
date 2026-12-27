@@ -17,7 +17,7 @@ from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.exceptions import HomeAssistantError
 
 from .account_services import resolve_account_api, optional_account_date
-from .balance_cache import FULL_TTL, CACHE_SCHEMA, balance_snapshot
+from .balance_cache import CACHE_SCHEMA, balance_snapshot, cache_limits
 from .api import UfanetApi, UfanetApiError, UfanetResponseError
 from .const import DOMAIN
 
@@ -187,7 +187,7 @@ async def _details(api: UfanetApi, timezone: ZoneInfo, force: bool = False) -> d
         cached = _CACHE.get(api)
         hit = (
             not force and cached is not None and cached[0] == snapshot["generation"]
-            and monotonic() - cached[1] < FULL_TTL
+            and monotonic() - cached[1] < cache_limits(api)[1]
         )
         if hit:
             data, fetched_at = cached[2], cached[3]
