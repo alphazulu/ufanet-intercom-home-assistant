@@ -5,7 +5,7 @@ class Element {
   constructor() {
     this.children = [];
     this.isConnected = true;
-    this.classList = { toggle() {} };
+    this.classList = { toggle() {} }; this.style = {};
   }
   append(node) { this.children.push(node); }
   replaceChildren() { this.children = []; }
@@ -77,6 +77,25 @@ async function run() {
   assert.equal(calls.length, oldCalls);
   assert(!view.includes("Test A"));
   assert(view.includes("Available to Home Assistant administrators."));
-  console.log("PASS detailed frontend: union, order, normalized address, admin guard");
+  const History = classes["ufanet-billing-history-card"];
+  const history = new History();
+  const data = { complete: true, months: {"2026-12": {charges:"10", payments:"15", refunds:"0"}},
+    total: {charges:"10", payments:"15", refunds:"0"}, contracts: [{
+      title:"Example contract", address:"Example address", available:true, charges:"10",payments:"15",refunds:"0",
+      months:{"2026-12": {opening:"0",closing:"5",charges:"10",payments:"15",operations:[{type:"charge",title:"Internet",sum:"10",date:1798329600000}]}}
+    }] };
+  history.setConfig({});
+  history.hass = {...hass, callWS: async cmd => {
+    assert.equal(cmd.service, "get_billing_history");
+    assert.equal(cmd.service_data.months, 12);
+    return {response:data};
+  }};
+  await history._load();
+  const viewHistory = texts(history.shadowRoot);
+  assert(viewHistory.includes("Balance history"));
+  assert(viewHistory.includes("Internet"));
+  history.hass = {...hass, user:{id:"other",is_admin:false}};
+  assert(!texts(history.shadowRoot).includes("Internet"));
+  console.log("PASS contracts and history: single/multiple accounts, filter, admin guard");
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

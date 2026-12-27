@@ -585,6 +585,16 @@ get_billing:
   name: Get bills and balances
   description: Return Ufanet contract balances and one page of SmartMoney invoices. Requires a Home Assistant administrator.
   fields:
+    force:
+      name: Force refresh
+      default: false
+      selector:
+        boolean:
+    include_invoices:
+      name: Include invoices
+      default: true
+      selector:
+        boolean:
     config_entry_id:
       name: Ufanet configuration entry ID
       description: Select the account if more than one Ufanet configuration entry is loaded.
@@ -609,6 +619,11 @@ get_contract_details:
   name: Get detailed contracts and payment alerts
   description: Read authorized Ufanet contract service tariffs, paid periods and payment warning candidates. Administrator only.
   fields:
+    force:
+      name: Force refresh
+      default: false
+      selector:
+        boolean:
     config_entry_id:
       name: Ufanet configuration entry ID
       description: Select the Ufanet account when multiple accounts are configured.
@@ -620,3 +635,31 @@ get_contract_details:
       selector:
         device:
           integration: ufanet_intercom
+
+get_billing_history:
+  name: Get balance history
+  description: Read authorized Ufanet debits, payments and refunds. Administrator only.
+  fields:
+    force:
+      name: Force refresh
+      default: false
+      selector:
+        boolean:
+    config_entry_id:
+      name: Ufanet configuration entry ID
+      selector:
+        text:
+    device_id:
+      name: Ufanet device
+      selector:
+        device:
+          integration: ufanet_intercom
+    months:
+      name: Calendar months
+      default: 12
+      selector:
+        number:
+          min: 1
+          max: 12
+          step: 1
+          mode: box

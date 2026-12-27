@@ -247,6 +247,16 @@ The read-only service returns a 3-minute cached complete response, or explicit u
 
 The service calls the provider's authorized contract index and then reads the detail endpoint (a read-only POST) for each discovered reference. It returns only display fields to administrators; raw provider identifiers, phone numbers, tokens and unrelated financial records are not exposed. The computed shortage is an estimate, not an invoice or payment request; verify actual amounts in the official account.
 
+### Balance history and refresh cadence
+
+Administrators can use `ufanet_intercom.get_billing_history` (1–12 calendar months, default 12) or add the card below. It shows charges, payments, refunds and operation details, with optional account selection. Missing months remain unavailable, and the current month is incomplete. Only sanitized values are returned; no receipts, payment comments or credentials are exposed. The web history endpoint uses the same configured Ufanet username/password against the fixed first-party `my.ufanet.ru` origin, independently of the intercom token.
+
+```yaml
+type: custom:ufanet-billing-history-card
+```
+
+Contract details and history use a 24-hour in-memory cache and a shared on-demand balance check (at most once per 30 minutes). Changes in the contract list or monetary balances invalidate the cache. Refresh forces a new fetch. The existing billing service accepts optional `include_invoices: false` for balance-only requests. Payment actions are not automated.
+
 ## Ufanet notifications
 
 Open **Notifications** in the intercom card and select **Load** to see notification titles, messages and timestamps from the associated Ufanet account. This journal requires a Home Assistant administrator.

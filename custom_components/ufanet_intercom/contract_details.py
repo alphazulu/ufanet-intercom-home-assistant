@@ -16,11 +16,11 @@ from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, Supp
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.exceptions import HomeAssistantError
 
-from .account_services import ACCOUNT_PAGE_SCHEMA, resolve_account_api, optional_account_date
+from .account_services import resolve_account_api, optional_account_date
+from .balance_cache import FULL_TTL, CACHE_SCHEMA, balance_snapshot
 from .api import UfanetApi, UfanetApiError, UfanetResponseError
 from .const import DOMAIN
 
-_CACHE_SECONDS = 180
 _MAX_CONTRACTS = 50
 _WINDOW = 3 * 86400
 _CACHE: WeakKeyDictionary = WeakKeyDictionary()
@@ -180,29 +180,36 @@ def _signature(alerts: list[dict[str, Any]], timezone: ZoneInfo) -> str:
     return hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest() if identity else ""
 
 
-async def _details(api: UfanetApi, timezone: ZoneInfo) -> dict[str, Any]:
+async def _details(api: UfanetApi, timezone: ZoneInfo, force: bool = False) -> dict[str, Any]:
     lock = _LOCKS.setdefault(api, asyncio.Lock())
     async with lock:
+        snapshot = await balance_snapshot(api, force)
         cached = _CACHE.get(api)
-        if cached is not None and monotonic() - cached[0] < _CACHE_SECONDS:
-            data = cached[1]
+        hit = (
+            not force and cached is not None and cached[0] == snapshot["generation"]
+            and monotonic() - cached[1] < FULL_TTL
+        )
+        if hit:
+            data, fetched_at = cached[2], cached[3]
         else:
             data = await _fetch(api)
+            fetched_at = int(time())
             if data["complete"]:
-                _CACHE[api] = (monotonic(), data)
+                _CACHE[api] = (snapshot["generation"], monotonic(), data, fetched_at)
         alerts = _alerts(data["contracts"], time()) if data["complete"] else []
-        return {**data, "alerts": alerts, "signature": _signature(alerts, timezone)}
+        return {**data, "alerts": alerts, "signature": _signature(alerts, timezone),
+                "fetched_at": fetched_at, "balance_checked_at": snapshot["checked_at"], "cached": bool(hit)}
 
 
 def async_setup_contract_details_service(hass: HomeAssistant) -> None:
     async def get_contract_details(call: ServiceCall) -> ServiceResponse:
         api = resolve_account_api(hass, call)
         try:
-            return await _details(api, ZoneInfo(hass.config.time_zone))
+            return await _details(api, ZoneInfo(hass.config.time_zone), call.data.get("force", False))
         except UfanetApiError as err:
             raise HomeAssistantError("Unable to load Ufanet contract details") from err
 
     async_register_admin_service(
         hass, DOMAIN, "get_contract_details", get_contract_details,
-        schema=ACCOUNT_PAGE_SCHEMA, supports_response=SupportsResponse.ONLY,
+        schema=CACHE_SCHEMA, supports_response=SupportsResponse.ONLY,
     )

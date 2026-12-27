@@ -70,12 +70,14 @@ async def test_real_wire_shape_admin_only_and_cached(hass, api, monkeypatch):
     api._session.request.assert_not_awaited()
 
     api._session.request.side_effect = [
+        _http_response([{"title": _REF["title"], "balance": 10}]),
         _http_response(_index(_REF)),
         _http_response(_contract()),
     ]
     first = await _call(hass, admin)
     second = await _call(hass, admin)
-    assert first == second
+    assert {**first, "cached": True} == second
+    assert first["cached"] is False and second["cached"] is True
     assert first["complete"] is True
     assert len(first["signature"]) == 64
     row = first["contracts"][0]
@@ -91,7 +93,8 @@ async def test_real_wire_shape_admin_only_and_cached(hass, api, monkeypatch):
     assert first["alerts"][0]["estimated_shortage"] == "65"
     assert "private" not in repr(first)
     assert "contract_id" not in repr(first)
-    index_call, contract_call = api._session.request.await_args_list
+    balance_call, index_call, contract_call = api._session.request.await_args_list
+    assert balance_call.args == ("GET", "https://dom.ufanet.ru/api/v0/contract/")
     assert index_call.args == ("GET", "https://dom.ufanet.ru/api/v0/contract_info/get_all_contract/")
     assert contract_call.args == ("POST", "https://dom.ufanet.ru/api/v0/contract_info/get_contract_info/")
     assert contract_call.kwargs["json"] == {"contracts": [{"contract_id": 11, "billing_id": "test"}]}
@@ -103,6 +106,7 @@ async def test_partial_result_never_caches_or_raises_payment_alert(hass, api, mo
     hass.data[DOMAIN] = {"entry": {"api": api}}
     async_setup_billing_service(hass)
     api._session.request.side_effect = [
+        _http_response([{"title": _REF["title"], "balance": 10}, {"title": _OTHER["title"], "balance": 10}]),
         _http_response(_index(_REF, _OTHER)), _http_response(_contract()),
         _http_response(_contract()),  # mismatched response for other authorized contract
         _http_response(_index(_REF, _OTHER)), _http_response(_contract()),
@@ -113,7 +117,7 @@ async def test_partial_result_never_caches_or_raises_payment_alert(hass, api, mo
     assert first["contracts"][1]["available"] is False
     second = await _call(hass)
     assert second["complete"] is True and len(second["alerts"]) == 2
-    assert api._session.request.await_count == 6
+    assert api._session.request.await_count == 7
 
 
 def test_index_rejects_conflicting_provider_reference():
