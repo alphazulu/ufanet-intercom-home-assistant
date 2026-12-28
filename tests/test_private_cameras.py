@@ -9,6 +9,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from custom_components.ufanet_intercom.api import (
+    UfanetApi,
     UfanetApiError,
     UfanetAuthError,
     UfanetResponseError,
@@ -256,3 +257,39 @@ def test_private_camera_inventory_preserves_missing_analytics_and_numeric_metada
     assert parsed[1]["streams_count"] is None
     assert parsed[1]["permission"] is None
     assert parsed[1]["dvr_hours"] is None
+
+
+@pytest.mark.parametrize("status", [401, 403, 503])
+async def test_private_camera_exchange_failure_does_not_trigger_account_reauth(
+    hass, status
+):
+    session = MagicMock()
+    contracts = MagicMock(status=200)
+    contracts.text = AsyncMock(return_value='[{"isp_org":{"cams_server":{"url":"https://ucams.ufanet.ru"}}}]')
+    unavailable = MagicMock(status=status)
+    unavailable.text = AsyncMock(return_value='{"detail":"media unavailable"}')
+    session.request = AsyncMock(side_effect=[contracts, unavailable])
+    api = UfanetApi(session, "fixture", "fixture")
+    api._access_token = "fresh-ufanet-fixture"
+    api._refresh_token = "refresh-fixture"
+    coordinator = UfanetPrivateCameraCoordinator(hass, api)
+    for _ in range(2):
+        with pytest.raises(UpdateFailed, match="inventory update failed"):
+            await coordinator._async_update_data()
+    assert session.request.await_count == 2
+    assert session.request.await_args.args[1] == "https://ucams.ufanet.ru/api/v0/auth/"
+    assert api.access_token == "fresh-ufanet-fixture"
+    assert api._refresh_token == "refresh-fixture"
+
+
+async def test_private_camera_discovery_still_reauths_when_ufanet_login_fails(hass):
+    session = MagicMock()
+    session.request = AsyncMock()
+    session.request.return_value = MagicMock(status=401)
+    session.request.return_value.text = AsyncMock(return_value='{"detail":"invalid login"}')
+    api = UfanetApi(session, "fixture", "fixture")
+    coordinator = UfanetPrivateCameraCoordinator(hass, api)
+    with pytest.raises(ConfigEntryAuthFailed):
+        await coordinator._async_update_data()
+    assert session.request.await_count == 1
+    assert session.request.await_args.args[1].endswith("/api/v1/auth/auth_by_contract/")

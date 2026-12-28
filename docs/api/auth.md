@@ -111,6 +111,22 @@ Observed response:
 
 The requested `ttl` above is the value used and tested by this project. Other TTL values have not been systematically characterized.
 
+The UCAMS origin is account-specific. A separate account was observed to return
+`isp_org.cams_server.url = https://ucams.ufanet.ru` in the authenticated
+`GET https://dom.ufanet.ru/api/v0/contract/` list. A newly issued Ufanet JWT was
+rejected by `cloud.ucams.ru` (HTTP 401) but accepted by the reported regional
+origin (HTTP 200). This is not evidence that the two origins are interchangeable.
+
+Discover the regional origin before exchanging credentials. Accept only trusted
+HTTPS UCAMS origins (`cloud.ucams.ru`, `ucams.ufanet.ru`, `cams.ufanet.ru`), without
+embedded credentials or non-default ports, paths, query strings, fragments, or
+redirects. The historical default applies when contract metadata has no camera
+server URL; multiple distinct origins or an untrusted URL are rejected rather
+than guessing a destination. The `cams.ufanet.ru` host is allowed for discovery,
+not asserted to accept the exchange for all accounts. A failed UCAMS exchange
+is a media-specific availability failure, not proof that the Ufanet contract
+password is invalid.
+
 ## UCAMS Authorization header
 
 **Status: Confirmed**
