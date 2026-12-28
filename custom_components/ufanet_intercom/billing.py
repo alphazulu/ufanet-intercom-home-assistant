@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from asyncio import sleep
 from datetime import UTC, datetime
-from decimal import Decimal, InvalidOperation
 import logging
 from time import time
 from typing import Any
@@ -19,7 +18,7 @@ from homeassistant.helpers.storage import Store
 from .account_services import optional_account_date, resolve_account
 from .api import UfanetApi, UfanetApiError, UfanetConnectionError, UfanetResponseError
 from .const import DOMAIN
-from .balance_cache import BILLING_SCHEMA, balance_snapshot
+from .balance_cache import BILLING_SCHEMA, balance_snapshot, money
 from .contract_details import async_setup_contract_details_service
 from .billing_history import async_setup_billing_history_service
 
@@ -32,17 +31,6 @@ _BILLING_CHECK_INTERVAL = 24 * 60 * 60
 _BILLING_RETRY_INTERVAL = 30 * 60
 _BILLING_MAX_PAGES = 100
 _LOGGER = logging.getLogger(__name__)
-
-
-def _money(value: Any) -> str | None:
-    """Keep the upstream decimal value without binary float arithmetic."""
-    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
-        return None
-    try:
-        amount = Decimal(str(value))
-    except InvalidOperation:
-        return None
-    return str(amount) if amount.is_finite() else None
 
 
 def _checkout_url(value: Any) -> str | None:
@@ -58,16 +46,6 @@ def _checkout_url(value: Any) -> str | None:
     if url.scheme == "https" and url.netloc == _PAYMENT_HOST and url.path.startswith("/"):
         return value
     return None
-
-
-def _contracts(payload: Any) -> list[dict[str, Any]]:
-    if not isinstance(payload, list):
-        raise UfanetResponseError("Unexpected Ufanet contract response")
-    return [
-        {"title": item["title"], "balance": _money(item.get("balance"))}
-        for item in payload
-        if isinstance(item, dict) and isinstance(item.get("title"), str) and item["title"]
-    ]
 
 
 def _invoice_rows(payload: Any) -> tuple[list[Any], bool]:
@@ -91,7 +69,7 @@ def _invoice_page(payload: Any) -> tuple[list[dict[str, Any]], bool]:
         invoices.append(
             {
                 "name": row["name"] if isinstance(row.get("name"), str) else None,
-                "amount": _money(row.get("amount")),
+                "amount": money(row.get("amount")),
                 "status": status if status in _INVOICE_STATUSES else "unknown",
                 "created_at": optional_account_date(row.get("created_at")),
                 "paid_at": optional_account_date(row.get("payed_at")),
@@ -185,7 +163,7 @@ async def async_remove_billing_state(hass: HomeAssistant, entry_id: str) -> None
     _sync_unpaid_reminder(hass, entry_id, False)
 
 
-async def _async_contracts(api: UfanetApi, force=False) -> dict[str, Any] | None:
+async def _async_contracts(api: UfanetApi, force: bool) -> dict[str, Any] | None:
     try:
         return await balance_snapshot(api, force)
     except UfanetApiError:

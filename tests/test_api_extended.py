@@ -936,7 +936,7 @@ def test_contract_discovery_rejects_untrusted_ucams_origins(url):
 
 
 def test_contract_discovery_handles_missing_duplicates_and_multiple_regions():
-    assert _ucams_origin_from_contracts([{}, {"isp_org": None}, _contract(None)]) == "https://cloud.ucams.ru"
+    assert _ucams_origin_from_contracts([None, {}, {"isp_org": None}, _contract(None)]) == "https://cloud.ucams.ru"
     assert _ucams_origin_from_contracts([_contract("https://ucams.ufanet.ru/"), _contract("https://UCAMS.UFANET.RU:443")]) == "https://ucams.ufanet.ru"
     assert _ucams_origin_from_contracts([_contract("https://cams.ufanet.ru")]) == "https://cams.ufanet.ru"
     with pytest.raises(UfanetResponseError, match="Multiple UCAMS origins"):
@@ -989,3 +989,11 @@ async def test_ucams_exchange_refuses_redirect_even_with_token_payload(api):
     assert api._ucams_token is None
     assert api._session.request.await_count == 1
     assert api._session.request.await_args.kwargs["allow_redirects"] is False
+
+async def test_ucams_discovery_propagates_account_authentication_failure(api):
+    api._ucams_base_url = None
+    api._access_token = "test-token"
+    api._async_ufanet_json = AsyncMock(side_effect=UfanetAuthError("Account rejected"))
+    with pytest.raises(UfanetAuthError, match="Account rejected"):
+        await api._ensure_ucams_auth()
+    assert api._ucams_auth_retry_at == 0

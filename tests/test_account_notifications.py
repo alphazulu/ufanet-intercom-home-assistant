@@ -13,6 +13,7 @@ from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from custom_components.ufanet_intercom.account_services import async_setup_notification_service
 from custom_components.ufanet_intercom.api import UfanetApi
 from custom_components.ufanet_intercom.const import DOMAIN
+from custom_components.ufanet_intercom.entity import device_entry_ids
 
 
 @pytest.fixture
@@ -74,3 +75,12 @@ async def test_journal_is_private_to_admins(hass, api):
     with pytest.raises(Unauthorized):
         await _call(hass, user)
     api._session.request.assert_not_awaited()
+
+@pytest.mark.parametrize(("device", "expected"), [
+    (SimpleNamespace(config_entry_id="current"), {"current"}),
+    (SimpleNamespace(config_entry_id=None), set()),
+    (SimpleNamespace(config_entries={"legacy"}), {"legacy"}),
+    (SimpleNamespace(config_entry_id=None, is_composite_device=True, config_entries={"a", "b"}), {"a", "b"}),
+])
+def test_device_ownership_uses_supported_registry_fields(device, expected):
+    assert device_entry_ids(device) == expected

@@ -137,7 +137,7 @@
       const previous = this._hass;
       this._hass = hass;
       const userChanged = previous?.user?.id !== hass.user?.id ||
-        previous?.user?.is_admin !== hass.user?.is_admin;
+        previous?.user?.is_admin !== hass.user?.is_admin || previous?.connection !== hass.connection;
       if (userChanged) this._reset();
       if (userChanged || previous?.language !== hass.language) this._render();
     }
@@ -162,7 +162,7 @@
       this._error = false;
     }
 
-    async _load(page) {
+    async _load(page, force = false) {
       if (this._busy || !this._hass?.user?.is_admin) return;
       const request = ++this._request;
       this._busy = true;
@@ -170,6 +170,7 @@
       this._render();
       try {
         const serviceData = { page };
+        if (force && this.localName !== notificationsTag) serviceData.force = true;
         if (this._config.config_entry_id) {
           serviceData.config_entry_id = this._config.config_entry_id;
         }
@@ -208,7 +209,7 @@
         return;
       }
       button(header, this._data ? text.refresh : text.load,
-        () => this._load(this._data?.page ?? 1), this._busy);
+        () => this._load(this._data?.page ?? 1, Boolean(this._data)), this._busy);
       if (this._busy || this._error) {
         const error = journal ? text.notificationError : text.error;
         element(main, "p", this._busy ? text.loading : error)
@@ -445,8 +446,8 @@
 
 
   const historyLabels = {
-    ru: { title: "История списаний", all: "Все договоры", debits: "Списано", payments: "Пополнено", refunds: "Возвраты", months: "По месяцам", contract: "Договор", operations: "Операции", missing: "Нет данных", partial: "Не все данные доступны; суммы только по полученным операциям.", opening: "Начальный остаток", closing: "Конечный остаток", current: "Текущий месяц неполный", checked: "Баланс проверен", cached: "Из кэша", charge: "Списание", account: "Начисление", payment: "Пополнение", payback: "Возврат" },
-    en: { title: "Balance history", all: "All contracts", debits: "Charges", payments: "Payments", refunds: "Refunds", months: "By month", contract: "Contract", operations: "Operations", missing: "No data", partial: "Some information is unavailable; totals include received records only.", opening: "Opening balance", closing: "Closing balance", current: "Current month is incomplete", checked: "Balance checked", cached: "Cached", charge: "Charge", account: "Fee", payment: "Payment", payback: "Refund" },
+    ru: { title: "История списаний", all: "Все договоры", debits: "Списано", payments: "Пополнено", refunds: "Возвраты", months: "По месяцам", contract: "Договор", operations: "Операции", missing: "Нет данных", partial: "Не все данные доступны; суммы только по полученным операциям.", opening: "Начальный остаток", closing: "Конечный остаток", current: "Текущий месяц неполный", checked: "История обновлена", cached: "Из кэша", charge: "Списание", account: "Начисление", payment: "Пополнение", payback: "Возврат" },
+    en: { title: "Balance history", all: "All contracts", debits: "Charges", payments: "Payments", refunds: "Refunds", months: "By month", contract: "Contract", operations: "Operations", missing: "No data", partial: "Some information is unavailable; totals include received records only.", opening: "Opening balance", closing: "Closing balance", current: "Current month is incomplete", checked: "History updated", cached: "Cached", charge: "Charge", account: "Fee", payment: "Payment", payback: "Refund" },
   };
 
   class UfanetBillingHistoryCard extends UfanetAccountCard {
@@ -472,6 +473,10 @@
         });
         if (request !== this._request) return;
         const data = result.response;
+        if (data?.unavailable_reason === "portal_login") {
+          this._data = data;
+          return;
+        }
         if (!Array.isArray(data?.contracts) || !data.months || !data.total) throw Error("Unavailable");
         this._data = data;
         if (!data.contracts.some(row => row.title === this._selection)) this._selection = "";
@@ -496,6 +501,14 @@
       const data = this._data;
       if (!data) return;
       const money = new Intl.NumberFormat(language, { style: "currency", currency: "RUB" });
+      if (data.unavailable_reason === "portal_login") {
+        const message = language === "ru"
+          ? "Личный кабинет Уфанет не принял данные этой учётной записи. История списаний недоступна."
+          : "The Ufanet portal declined this account's login. Balance history is unavailable.";
+        element(main, "p", message).setAttribute("role", "status");
+        paymentLink(main, "https://my.ufanet.ru/login", text.portal);
+        return;
+      }
       const format = value => value !== null && value !== undefined && Number.isFinite(Number(value)) ? money.format(Number(value)) : history.missing;
       const date = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeZone: this._hass.config?.time_zone || "UTC" });
       const select = element(main, "select");
@@ -550,9 +563,9 @@
       for (const row of rows) {
         element(main, "small", row.title+" · "+history.debits+": "+format(row.charges)+" · "+history.payments+": "+format(row.payments));
       }
-      if (data.balance_checked_at) {
+      if (data.checked_at) {
         const checked = new Intl.DateTimeFormat(language, { dateStyle: "medium",timeStyle: "short",timeZone:this._hass.config?.time_zone||"UTC" });
-        element(main,"small",history.checked+": "+checked.format(new Date(data.balance_checked_at*1000))+(data.cached?" · "+history.cached:""));
+        element(main,"small",history.checked+": "+checked.format(new Date(data.checked_at*1000))+(data.cached?" · "+history.cached:""));
       }
     }
   }

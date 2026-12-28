@@ -23,6 +23,7 @@ from .const import (
     TRIGGER_KEY_PASSAGE,
     TRIGGER_MOTION_ANALYTICS,
 )
+from .entity import device_entry_ids
 
 TRIGGER_TYPES = {
     TRIGGER_INCOMING_CALL,
@@ -64,7 +65,7 @@ async def async_get_triggers(
     }
     passage_supported = False
     motion_supported = False
-    for entry_id in device.config_entries:
+    for entry_id in device_entry_ids(device):
         runtime = hass.data.get(DOMAIN, {}).get(entry_id)
         if not isinstance(runtime, dict):
             continue

@@ -421,3 +421,7 @@ Do not publish or commit:
 - private account/location identifiers.
 
 Although Firebase Android client configuration is technically shipped inside the client APK, this open-source project deliberately obtains it locally from the user's own copy rather than redistributing a third party's Firebase project configuration as part of the integration.
+
+## Diagnostic entities
+
+Each configuration entry has a **Ufanet FCM** device with nine sensors and one binary sensor. A shared coordinator reads in-memory state every 15 seconds. The `fallback` state indicates that FCM was requested and regular polling has taken over. When the transport connects and registration succeeds, health changes to `healthy`. Choosing `polling` explicitly leaves the fallback sensor off.

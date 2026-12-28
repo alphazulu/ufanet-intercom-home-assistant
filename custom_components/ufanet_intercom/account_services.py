@@ -13,6 +13,7 @@ from homeassistant.helpers.service import async_register_admin_service
 
 from .api import UfanetApi, UfanetApiError, UfanetResponseError
 from .const import DOMAIN
+from .entity import device_entry_ids
 
 SERVICE_GET_NOTIFICATIONS = "get_notifications"
 ACCOUNT_PAGE_SCHEMA = vol.Schema(
@@ -33,7 +34,7 @@ def resolve_account(hass: HomeAssistant, call: ServiceCall) -> tuple[str, Ufanet
         device = dr.async_get(hass).async_get(device_id)
         if device is None:
             raise ServiceValidationError("Selected Ufanet device was not found")
-        device_entries = device.config_entries
+        device_entries = device_entry_ids(device)
     runtimes = hass.data.get(DOMAIN, {})
     accounts = [
         (key, runtime["api"])

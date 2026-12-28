@@ -4,12 +4,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 import asyncio
+import json
 
 import pytest
 
 from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
 from homeassistant.core import Context
-from homeassistant.exceptions import Unauthorized
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
 
 from custom_components.ufanet_intercom import balance_cache, billing_history, contract_details
 from custom_components.ufanet_intercom.api import UfanetApi, UfanetResponseError
@@ -125,6 +126,7 @@ class _Response:
         self.status = status
         self.payload = payload
         self.content_length = 100
+        self.content = self
 
     async def __aenter__(self):
         return self
@@ -135,8 +137,8 @@ class _Response:
     async def json(self):
         return self.payload
 
-    async def read(self):
-        return b""
+    async def iter_chunked(self, size):
+        yield json.dumps(self.payload).encode()
 
 
 class _WebSession:
@@ -168,14 +170,14 @@ async def test_history_web_session_origin_and_partial_results(monkeypatch):
         _Response(404, {}),
     ])
     monkeypatch.setattr(billing_history.aiohttp, "ClientSession", lambda **kwargs: session)
-    api = SimpleNamespace(username="example", _password="synthetic")
+    api = UfanetApi(SimpleNamespace(), "example", "synthetic")
     result = await billing_history._fetch(api, ["2026-11", MONTH], 0, 100)
     assert result["complete"] is False
     assert result["total"]["charges"] == "10.00"
     assert result["months"]["2026-11"]["charges"] is None
     assert result["months"][MONTH]["contracts"] == 1
     assert not result["contracts"][1]["available"]
-    assert session.calls[1][2]["json"] == {"login": "example", "password": "synthetic"}
+    assert session.calls[1][2]["json"] == {"login": "EXAMPLE", "password": "synthetic"}
     assert all(url.startswith("https://my.ufanet.ru/api/v0/") for _, url, _ in session.calls)
     assert all(kwargs["allow_redirects"] is False for _, _, kwargs in session.calls)
     assert "Authorization" not in session.calls[1][2]
@@ -188,8 +190,8 @@ async def test_history_web_session_origin_and_partial_results(monkeypatch):
 async def test_history_never_follows_login_redirect(monkeypatch):
     session = _WebSession([_Response(307, None), _Response(302, None)])
     monkeypatch.setattr(billing_history.aiohttp, "ClientSession", lambda **kwargs: session)
-    with pytest.raises(billing_history.HistoryError):
-        await billing_history._fetch(SimpleNamespace(username="example", _password="synthetic"), [MONTH], 0, 100)
+    with pytest.raises(UfanetResponseError):
+        await billing_history._fetch(UfanetApi(SimpleNamespace(), "example", "synthetic"), [MONTH], 0, 100)
     assert len(session.calls) == 2
     assert session.calls[1][2]["allow_redirects"] is False
 
@@ -225,3 +227,100 @@ async def test_configurable_cache_limits_are_per_account(monkeypatch):
     assert fetch_detail.await_count == fetch_history.await_count == 2
     balance_cache.configure_billing_cache(other, {CONF_BILLING_PROBE_MINUTES: 1440, CONF_BILLING_CACHE_HOURS: 1})
     assert balance_cache.cache_limits(other) == (3600, 3600)
+
+@pytest.mark.parametrize("payload", [
+    {},
+    {"status": "ok", "detail": {}},
+    {"status": "ok", "detail": {"code": 200, "balance_detail": {MONTH: {}}}},
+    history_payload(None),
+    history_payload(operation("charge", True)),
+    history_payload(operation("account", "bad amount")),
+    history_payload(operation("start_month", 1), operation("start_month", 2)),
+    history_payload({**operation("payment", 1), "date": 12}),
+])
+def test_malformed_history_rejected(payload):
+    with pytest.raises(billing_history.HistoryError):
+        billing_history._normalize(payload, REF, [MONTH])
+
+
+def test_history_filters_identifying_operation_label():
+    row = {**operation("charge", 1), "typeTitle": "https://private.invalid/receipt"}
+    data = billing_history._normalize(history_payload(row), REF, [MONTH])
+    assert data["months"][MONTH]["operations"][0]["title"] == "Списание"
+
+
+@pytest.mark.parametrize("known_size", [True, False])
+async def test_history_limits_chunked_and_fixed_responses(monkeypatch, known_size):
+    monkeypatch.setattr(billing_history, "_MAX_RESPONSE_BYTES", 8)
+    response = _Response(200, {"private": "large"})
+    if not known_size:
+        response.content_length = None
+    with pytest.raises(billing_history.HistoryError, match="too large"):
+        await billing_history._json(_WebSession([response]), "GET", "/fixture/")
+
+
+@pytest.mark.parametrize("payload", [
+    {"status": "failed"},
+    {"status": "ok", "detail": None},
+    {"status": "ok", "detail": {"access": "JWT "}},
+    {"status": "ok", "detail": {"access": "JWT invalid token"}},
+])
+async def test_portal_rejects_malformed_authentication(payload):
+    api = UfanetApi(SimpleNamespace(), "fixture", "synthetic")
+    with pytest.raises(UfanetResponseError):
+        await api.async_login_billing_portal(_WebSession([_Response(200, payload)]))
+
+
+async def test_failed_cookie_setup_is_sanitized(hass, monkeypatch):
+    api = UfanetApi(SimpleNamespace(), "fixture", "synthetic")
+    api.async_get_billing_contracts = AsyncMock(return_value=[])
+    session = _WebSession([_Response(503, {})])
+    monkeypatch.setattr(billing_history.aiohttp, "ClientSession", lambda **kwargs: session)
+    hass.data[DOMAIN] = {"entry": {"api": api}}
+    async_setup_billing_service(hass)
+    with pytest.raises(HomeAssistantError, match="Unable to load Ufanet balance history"):
+        await hass.services.async_call(
+            DOMAIN, "get_billing_history", {}, blocking=True, return_response=True
+        )
+    assert len(session.calls) == 1
+
+
+async def test_partial_history_is_retried_and_not_cached(monkeypatch):
+    api = UfanetApi(SimpleNamespace(), "fixture", "synthetic")
+    balance_cache.configure_billing_cache(api, {})
+    assert balance_cache.cache_limits(api) == (1800, 86400)
+    api.async_get_billing_contracts = AsyncMock(return_value=[])
+    fetch = AsyncMock(side_effect=[{"complete": False}, {"complete": True}])
+    monkeypatch.setattr(billing_history, "_fetch", fetch)
+    assert not (await billing_history._history(api, NOW, 1))["complete"]
+    assert (await billing_history._history(api, NOW, 1))["complete"]
+    assert fetch.await_count == 2
+
+
+async def test_parallel_forced_requests_share_one_inflight_read():
+    api = UfanetApi(SimpleNamespace(), "fixture", "synthetic")
+    async def probe():
+        await asyncio.sleep(0)
+        return [{"title": "Test", "balance": 0}]
+
+    api.async_get_billing_contracts = AsyncMock(side_effect=probe)
+    snapshots = await asyncio.gather(*(balance_cache.balance_snapshot(api, True) for _ in range(3)))
+    api.async_get_billing_contracts.assert_awaited_once()
+    assert all(snapshot["generation"] == 1 for snapshot in snapshots)
+
+
+@pytest.mark.parametrize("status", [200, 403])
+async def test_history_portal_denial_is_separate_from_account_authentication(hass, monkeypatch, status):
+    api = UfanetApi(SimpleNamespace(), "fixture", "synthetic")
+    api._access_token = "test-token"
+    api.async_get_billing_contracts = AsyncMock(return_value=[])
+    session = _WebSession([_Response(307, {}), _Response(status, {"status": "error"})])
+    monkeypatch.setattr(billing_history.aiohttp, "ClientSession", lambda **kwargs: session)
+    hass.data[DOMAIN] = {"entry": {"api": api}}
+    async_setup_billing_service(hass)
+    response = await hass.services.async_call(
+        DOMAIN, "get_billing_history", {}, blocking=True, return_response=True
+    )
+    assert response == {"complete": False, "unavailable_reason": "portal_login"}
+    assert api.access_token == "test-token"
+    assert len(session.calls) == 2

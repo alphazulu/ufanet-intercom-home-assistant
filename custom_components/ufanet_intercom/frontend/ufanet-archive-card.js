@@ -1,11 +1,20 @@
-const CARD_VERSION = "0.33.1";
+const CARD_VERSION = "0.34.0";
 const MOTION_EVENT_LEAD_SECONDS = 18;
-const ACCOUNT_CARD_TYPES = { billing: "ufanet-billing-card", notifications: "ufanet-notifications-card" };
+const ACCOUNT_CARD_TYPES = {
+  calls: "ufanet-call-feed-card",
+  billing: "ufanet-billing-card",
+  services: "ufanet-contract-details-card",
+  history: "ufanet-billing-history-card",
+  notifications: "ufanet-notifications-card",
+};
 const PRIMARY_TABS = { live: "Эфир", archive: "Архив" };
 const MORE_TABS = {
+  calls: "Звонки",
   guests: "Гости",
   sessions: "Устройства",
   billing: "Счета",
+  services: "Услуги",
+  history: "Списания",
   notifications: "Уведомления",
   diagnostics: "Диагностика",
 };
@@ -925,6 +934,7 @@ class UfanetArchiveCard extends HTMLElement {
       }
     }
     this._updateMoreTabs(normalized);
+    if (normalized !== "calls") this._detachCallFeed();
     if (normalized !== "live") this._setDisclosureOpen("live-stream-settings", false);
 
     if (normalized === "live" && this._initialized) {
@@ -950,6 +960,11 @@ class UfanetArchiveCard extends HTMLElement {
     }
   }
 
+  _detachCallFeed() {
+    this._accountCards.calls?.remove();
+    delete this._accountCards.calls;
+  }
+
   async _ensureAccountCard(tab) {
     const host = this.shadowRoot.getElementById(`${tab}-host`);
     const revision = this._configurationRevision;
@@ -959,7 +974,8 @@ class UfanetArchiveCard extends HTMLElement {
     if (revision !== this._configurationRevision || this._activeTab !== tab) return;
     if (!this._accountCards[tab]) {
       const card = document.createElement(tag);
-      card.setConfig({ device_id: this._deviceId, embedded: true });
+      const options = tab === "calls" ? {} : { device_id: this._deviceId };
+      card.setConfig({ ...options, embedded: true });
       host.replaceChildren(card);
       this._accountCards[tab] = card;
     }
@@ -4715,17 +4731,13 @@ class UfanetArchiveCard extends HTMLElement {
           <div id="fcm-session-status" class="fcm-session-status">Готово</div>
         </section>
 
-        <section id="panel-billing" class="panel" role="tabpanel" aria-labelledby="tab-billing" hidden>
-          <div id="billing-host">
-            <div class="panel-message">Загрузка раздела «Счета»…</div>
-          </div>
-        </section>
-
-        <section id="panel-notifications" class="panel" role="tabpanel" aria-labelledby="tab-notifications" hidden>
-          <div id="notifications-host">
-            <div class="panel-message">Загрузка раздела «Уведомления»…</div>
-          </div>
-        </section>
+        ${Object.keys(ACCOUNT_CARD_TYPES).map(name => `
+          <section id="panel-${name}" class="panel" role="tabpanel" aria-labelledby="tab-${name}" hidden>
+            <div id="${name}-host">
+              <div class="panel-message">Загрузка раздела «${TAB_LABELS[name]}»…</div>
+            </div>
+          </section>
+        `).join("")}
 
         <section id="panel-diagnostics" class="panel" role="tabpanel" aria-labelledby="tab-diagnostics" hidden>
           <div class="diagnostics-toolbar">
@@ -4952,8 +4964,8 @@ class UfanetCallFeedCard extends HTMLElement {
     this._start();
     if (!previous || previous.language !== value.language || previous.config?.time_zone !== value.config?.time_zone || previous.user?.id !== value.user?.id || previous.user?.is_admin !== value.user?.is_admin || previous.connection !== value.connection) this._render();
   }
-  connectedCallback() { this._start(); }
-  disconnectedCallback() { this._reset(); }
+  connectedCallback() { this._start(); this._render(); }
+  disconnectedCallback() { this._reset(); this.shadowRoot.replaceChildren(); }
   getCardSize() { return 5; }
   _reset() {
     this._generation++;
@@ -4995,7 +5007,10 @@ class UfanetCallFeedCard extends HTMLElement {
       const result = await this._hass.callWS({ type: "call_service", domain: "ufanet_intercom", service: "get_call_feed", service_data, return_response: true });
       if (generation === this._generation) this._data = result.response;
     } catch {
-      if (generation === this._generation) this._error = true;
+      if (generation === this._generation) {
+        this._data = null;
+        this._error = true;
+      }
     } finally {
       if (generation === this._generation) {
         this._busy = false;
@@ -5023,7 +5038,7 @@ class UfanetCallFeedCard extends HTMLElement {
     if (this._error) appendCallFeedElement(main, "p", text.error);
     if (this._data?.partial) appendCallFeedElement(main, "p", text.partial);
     const rows = this._data?.events || [];
-    if (!rows.length && !this._busy) appendCallFeedElement(main, "p", text.empty);
+    if (!rows.length && !this._busy && !this._error) appendCallFeedElement(main, "p", text.empty);
     const list = appendCallFeedElement(main, "ul");
     let formatter;
     try { formatter = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short", timeZone: this._hass.config?.time_zone }); }

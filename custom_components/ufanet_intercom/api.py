@@ -38,6 +38,7 @@ CAMERA_FIELDS = [
     "streams_count",
 ]
 
+BILLING_PORTAL = "https://my.ufanet.ru/api/v0"
 _SMARTMONEY_BASE_URL = "https://smartmoney.ufanet.ru"
 CALL_PREVIEW_MAX_BYTES = 32 * 1024 * 1024
 KEY_INTERCOM_PAGE_SIZE = 10
@@ -93,6 +94,10 @@ class UfanetConnectionError(UfanetApiError):
 
 class UfanetResponseError(UfanetApiError):
     """The service returned an unexpected response."""
+
+
+class UfanetPortalAuthError(UfanetResponseError):
+    """The separate billing portal did not authorize this account."""
 
 
 class UfanetCallPreviewError(UfanetResponseError):
@@ -346,10 +351,37 @@ class UfanetApi:
                 allow_redirects=allow_redirects,
             )
 
+    async def async_login_billing_portal(self, session: ClientSession) -> str:
+        """Authenticate an isolated history session at the provider's fixed portal."""
+        async with session.request(
+            "POST",
+            f"{BILLING_PORTAL}/token/",
+            json={"login": self.username, "password": self._password},
+            allow_redirects=False,
+        ) as response:
+            if response.status in (401, 403):
+                raise UfanetPortalAuthError("Billing portal access denied")
+            if response.status != 200:
+                raise UfanetResponseError("Ufanet web login failed")
+            login = await response.json()
+        if not isinstance(login, dict) or login.get("status") != "ok":
+            raise UfanetPortalAuthError("Billing portal login rejected")
+        detail = login.get("detail")
+        token = detail.get("access") if isinstance(detail, dict) else None
+        if isinstance(token, str):
+            token = token.removeprefix("JWT ")
+        if (
+            not isinstance(token, str) or not token or len(token) > 8192
+            or not token.isprintable() or " " in token
+        ):
+            raise UfanetResponseError("Ufanet login response invalid")
+        return token
+
     async def async_get_contract_index(self) -> Any:
         """Read the authorized account's detailed contract references."""
         return await self._async_ufanet_json(
-            "GET", "/api/v0/contract_info/get_all_contract/", allow_redirects=False
+            "GET", "/api/v0/contract_info/get_all_contract/",
+            auth_failure_statuses={401}, allow_redirects=False,
         )
 
     async def async_get_contract_detail(self, contract_id: int | str, billing_id: int | str) -> Any:
@@ -357,12 +389,12 @@ class UfanetApi:
         return await self._async_ufanet_json(
             "POST", "/api/v0/contract_info/get_contract_info/",
             json_body={"contracts": [{"contract_id": contract_id, "billing_id": billing_id}]},
-            allow_redirects=False,
+            auth_failure_statuses={401}, allow_redirects=False,
         )
 
     async def async_get_billing_contracts(self) -> Any:
         """Read the contracts and balances available to this Ufanet login."""
-        return await self._async_ufanet_json("GET", "/api/v0/contract/")
+        return await self._async_ufanet_json("GET", "/api/v0/contract/", allow_redirects=False)
 
     async def async_get_notifications(self, page: int) -> Any:
         """Read a page of the Ufanet account notification inbox."""

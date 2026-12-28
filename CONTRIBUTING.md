@@ -28,7 +28,7 @@ CI enforces both a protected critical-module coverage threshold and an audit of 
 
 The current release is v0.33.0. Its exact-commit CI and post-upgrade Home Assistant checks are recorded in the publishing guide. Release-facing versions may be synchronized only on an explicitly approved release-preparation branch. [Publishing guide](PUBLISHING.md#published-v0330)
 
-As of 2026-12-07, [HACS default inclusion PR #10406](https://github.com/hacs/default/pull/10406) is open and awaiting review. HACS custom-repository installation is available; default inclusion is still pending.
+The HACS default catalog accepted Ufanet Intercom on 2026-12-09. See the [merged inclusion request](https://github.com/hacs/default/pull/10406) and [installation instructions](README.md#installation).
 
 Documentation preparation and a green candidate PR are not publication authorization. Before every release, inspect **Tests**, both coverage gates, the standalone-module coverage floor, **HACS and Hassfest validation**, and **Release self-check** on the exact candidate SHA. Merge, tag and GitHub Release remain separately approved actions.
 

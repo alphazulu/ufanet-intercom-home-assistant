@@ -109,6 +109,6 @@ For HACS custom-repository installation, users can add this repository as catego
 
 ## HACS default listing
 
-As of 2026-12-07, the HACS default inclusion request remains open and its release and validation links point to v0.32.1. Install v0.33.0 through a custom repository while the default listing awaits review. [HACS default inclusion PR #10406](https://github.com/hacs/default/pull/10406)
+The HACS default catalog accepted Ufanet Intercom on 2026-12-09. See the [merged inclusion request](https://github.com/hacs/default/pull/10406) and [installation instructions](README.md#installation).
 
 If submitting to the HACS default repositories, verify the current HACS publication requirements, ensure HACS Action and Hassfest pass without ignored checks, publish a GitHub Release, and review branding/trademark requirements.

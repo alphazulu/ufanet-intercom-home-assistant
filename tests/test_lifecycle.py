@@ -5,6 +5,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.core import callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -214,7 +215,11 @@ async def test_setup_entry_builds_runtime_and_optional_archive(hass, platform_er
 
     events = []
     calls = []
-    hass.bus.async_listen(EVENT_INTERCOM_CALL, calls.append)
+    @callback
+    def capture_call(event):
+        calls.append(event)
+
+    hass.bus.async_listen(EVENT_INTERCOM_CALL, capture_call)
     call_coordinator.new_calls = [
         {"uuid": "fixture-live", "camera_number": "CAM"},
         {"uuid": "fixture-unattached", "camera_number": "OTHER"},

@@ -5,9 +5,16 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.device_registry import DeviceEntry, DeviceInfo
 
 from .const import DOMAIN
+
+
+def device_entry_ids(device: DeviceEntry) -> set[str]:
+    """Resolve ownership for current, legacy and composite HA devices."""
+    if getattr(device, "is_composite_device", False) or not hasattr(device, "config_entry_id"):
+        return device.config_entries
+    return {device.config_entry_id} if device.config_entry_id else set()
 
 
 def device_name(skud: dict[str, Any]) -> str:

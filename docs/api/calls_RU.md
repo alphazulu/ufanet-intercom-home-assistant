@@ -107,3 +107,9 @@ button entity, а не вставляет provider endpoint/credential в notifi
 Android live-validation, same-device safety model и задокументированного waiver для
 недоступного отрицательного live-теста со вторым Ufanet device. У Android notification
 block больше нет hard release gate; iOS action delivery не live-проверен.
+
+## Общая лента звонков
+
+Администратор может вызвать `ufanet_intercom.get_call_feed` или открыть **«Ещё» → «Звонки»**. Без `config_entry_id` лента объединяет подключённые аккаунты. Поле `limit` задаёт от 1 до 100 событий, по умолчанию 50. События упорядочены от новых к старым, время возвращается в UTC и отображается в часовом поясе Home Assistant.
+
+По умолчанию сервис читает данные координатора. С `load_history: true` он запрашивает до четырёх страниц по 25 записей на аккаунт и сохраняет результат на 60 секунд. При частичном ответе `partial` принимает значение `true`. Поля события — непрозрачный `id`, `called_at` и отображаемое имя `intercom`. Для домофона без имени используется «Ufanet».

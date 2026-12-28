@@ -101,6 +101,7 @@ from .const import (
     MAX_EXPORT_RETENTION_DAYS,
     MAX_EXPORT_TOTAL_MB,
 )
+from .entity import device_entry_ids
 
 GET_SETTINGS_SCHEMA = vol.Schema(
     {vol.Required(ATTR_DEVICE_ID): cv.string}
@@ -2059,7 +2060,7 @@ def _resolve_device_runtime(
 
     runtimes = hass.data.get(DOMAIN, {})
     matches = []
-    for entry_id in device.config_entries:
+    for entry_id in device_entry_ids(device):
         runtime = runtimes.get(entry_id)
         if not isinstance(runtime, dict):
             continue

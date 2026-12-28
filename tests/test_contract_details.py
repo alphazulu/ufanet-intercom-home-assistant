@@ -9,7 +9,7 @@ import pytest
 
 from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
 from homeassistant.core import Context
-from homeassistant.exceptions import Unauthorized
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
 
 from custom_components.ufanet_intercom import contract_details as details
 from custom_components.ufanet_intercom.api import UfanetApi, UfanetResponseError
@@ -158,3 +158,58 @@ def test_signature_uses_local_day_and_state():
     second[0]["services"][0]["state"] = "overdue"
     assert details._signature(first, zone) != details._signature(second, zone)
     assert details._signature([], zone) == ""
+
+@pytest.mark.parametrize("payload", [
+    {},
+    {"status": "ok", "detail": None},
+    _index(None),
+    _index({**_REF, "contract_id": False}),
+    _index(*[{**_REF, "title": f"Contract {i}"} for i in range(51)]),
+])
+def test_invalid_index_entries_are_not_requested(payload):
+    with pytest.raises(UfanetResponseError):
+        details._index(payload)
+
+
+@pytest.mark.parametrize("row", [
+    {"services": {}}, {"services": [None]}, {"services": [{}]},
+])
+def test_unusable_details_raise_sanitized_errors(row):
+    payload = _contract()
+    payload["detail"][0].update(row)
+    with pytest.raises(UfanetResponseError):
+        details._normalize(payload, _REF)
+
+
+def test_provider_failure_and_missing_service_expiration():
+    with pytest.raises(UfanetResponseError):
+        details._normalize({"status": "failed"}, _REF)
+    assert details._normalize(_contract(end=None), _REF)["services"][0]["period_end"] is None
+
+
+async def test_contract_403_preserves_account_session(hass, api):
+    hass.data[DOMAIN] = {"entry": {"api": api}}
+    async_setup_billing_service(hass)
+    api._session.request.side_effect = [
+        _http_response([{"title": "Test", "balance": 10}]),
+        _http_response({}, status=403),
+    ]
+    data = await _call(hass)
+    assert data["contracts"] == [
+        {"title": "Test", "balance": "10", "available": False, "services": []}
+    ]
+    assert data["unavailable_reason"] == "contract_access"
+    assert not data["complete"] and not data["alerts"]
+    assert api.access_token == "test-jwt"
+    assert api._session.request.await_count == 2
+
+async def test_contract_http_failure_does_not_expose_provider_body(hass, api):
+    hass.data[DOMAIN] = {"entry": {"api": api}}
+    async_setup_billing_service(hass)
+    api._session.request.side_effect = [
+        _http_response([]),
+        _http_response({"detail": "private"}, status=503),
+    ]
+    with pytest.raises(HomeAssistantError, match="Unable to load Ufanet contract details") as error:
+        await _call(hass)
+    assert "private" not in str(error.value)

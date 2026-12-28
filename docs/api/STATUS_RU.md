@@ -17,6 +17,7 @@
 | Уведомления | `GET /api/v1/notifications/?page=1` | **Confirmed** | JWT Уфанет. В журнале используются `title`, `body`, `created_at`; `next` указывает на наличие следующей страницы. |
 | Счета | `GET smartmoney.ufanet.ru/api/v1/invoices/` | **Confirmed** | JWT Уфанет, ответ `count/next/previous/results`. Суммы проверенных счетов переданы строками, у всех проверенных записей статус `executed`. |
 | Счета | `GET /api/v0/contract_info/get_all_contract/`, `GET /api/v0/camera_agent/customers/balance_detail/` | **Observed** | Android использует их для расширенной детализации. Проверенный аккаунт получил HTTP 403. Баланс договора доступен через `GET /api/v0/contract/`. |
+| Счета | `POST my.ufanet.ru/api/v0/token/`, `GET /api/v0/service_management/get_balance_detail/` | **Experimental** | На проверенном аккаунте портал отклонил вход. Разбор истории проверен на тестовых данных. |
 | Счета | `POST /api/v1/invoices/{id}/payment_url/` | **Observed** | Android запрашивает новую ссылку. Компонент открывает личный кабинет или поддерживаемую ссылку из уже полученного неоплаченного счёта. |
 | FCM | `POST /api/v0/fcm/` | **Confirmed** | Тело регистрации из Android 4.0.14 успешно использовано headless Windows/Python client |
 | FCM | Headless FIS/GCM/MCS receive | **Confirmed** | Без Android/Google Play Services получен реальный Ufanet push через `mtalk.google.com:5228` |

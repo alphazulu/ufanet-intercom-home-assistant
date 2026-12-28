@@ -18,6 +18,10 @@ The response services require a Home Assistant administrator. Select an account 
 
 - `ufanet_intercom.get_billing` returns `contracts`, the paged `invoices`, `page`, `has_more`, `payment_portal` and `last_success`. The latter is the time of the last successful automatic invoice check in UTC, or `null` before the first success. An unavailable section returns `null`, while an empty result returns an empty list. Monetary values are decimal strings when available. `paid_at` is the normalized form of the provider's `payed_at`.
 - `ufanet_intercom.get_notifications` returns `notifications`, `page` and `has_more`. The journal is loaded on demand through the corresponding tab or `custom:ufanet-notifications-card`.
+- `ufanet_intercom.get_contract_details` returns services, tariffs, paid periods and estimated payment alerts. If the contract index returns HTTP 403, the service returns available balances, `complete: false`, `unavailable_reason: contract_access` and an empty alert list.
+- `ufanet_intercom.get_billing_history` reads 1–12 calendar months of operations. It uses a dedicated session with the configured account at `my.ufanet.ru` and disables redirects. A rejected portal login returns `complete: false` and `unavailable_reason: portal_login`. This was the outcome on the tested account.
+
+Cards share a 30-minute on-demand balance cache. Complete details and history responses stay in memory for up to 24 hours. Both intervals are configurable per entry. Manual refresh sends `force: true`. For balances alone, use `get_billing` with `include_invoices: false`.
 
 ## Payments and reminders
 

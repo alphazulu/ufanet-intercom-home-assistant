@@ -3,7 +3,7 @@
 
   const CARD_TAG = "ufanet-intercom-card";
   const EXTENSION_MARK = Symbol.for("ufanet_intercom.physical_keys_card");
-  const ORIGINAL_TABS = ["live", "archive", "guests", "sessions", "billing", "notifications", "diagnostics"];
+  const ORIGINAL_TABS = ["live", "archive", "calls", "guests", "sessions", "billing", "services", "history", "notifications", "diagnostics"];
   const KEY_TAB = "keys";
   const ENROLLMENT_SECONDS = 60;
 
@@ -591,6 +591,7 @@
         button.setAttribute("aria-selected", "true");
       }
       this._updateMoreTabs?.(KEY_TAB);
+      this._detachCallFeed?.();
       this._setDisclosureOpen?.("live-stream-settings", false);
       void this._refreshPhysicalKeys(false);
       if (updateStatus) this._setStatus("Раздел: Ключи", "info");

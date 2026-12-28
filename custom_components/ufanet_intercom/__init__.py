@@ -23,6 +23,7 @@ from .analytics import UfanetMotionAnalyticsCoordinator
 from .api import UfanetAuthError, UfanetConnectionError, UfanetResponseError
 from .archive import UfanetArchiveController
 from .auto_export import UfanetCallAutoSaveManager
+from .balance_cache import configure_billing_cache
 from .billing import async_monitor_billing, async_remove_billing_state, async_setup_billing_service
 from .call_feed import async_setup_call_feed_service
 from .camera_notifications import async_publish_camera_notification
@@ -59,7 +60,6 @@ from .key_inventory import UfanetApi
 from .key_management import async_setup_key_services
 from .live_camera import async_setup_live_camera_service
 from .options import effective_options
-from .balance_cache import configure_billing_cache
 from .private_services import async_setup_private_camera_services
 from .services import async_setup_services
 
@@ -68,19 +68,19 @@ _LOGGER = logging.getLogger(__name__)
 _FRONTEND_DIR = Path(__file__).parent / "frontend"
 _ARCHIVE_CARD_PATH = _FRONTEND_DIR / "ufanet-archive-card.js"
 _ARCHIVE_CARD_URL = "/ufanet_intercom/ufanet-archive-card.js"
-_ARCHIVE_CARD_MODULE_URL = f"{_ARCHIVE_CARD_URL}?v=0.33.1"
+_ARCHIVE_CARD_MODULE_URL = f"{_ARCHIVE_CARD_URL}?v=0.34.0"
 _PHYSICAL_KEYS_CARD_PATH = _FRONTEND_DIR / "ufanet-physical-keys-card.js"
 _PHYSICAL_KEYS_CARD_URL = "/ufanet_intercom/ufanet-physical-keys-card.js"
-_PHYSICAL_KEYS_CARD_MODULE_URL = f"{_PHYSICAL_KEYS_CARD_URL}?v=0.33.1"
+_PHYSICAL_KEYS_CARD_MODULE_URL = f"{_PHYSICAL_KEYS_CARD_URL}?v=0.34.0"
 _KEY_HISTORY_CARD_PATH = _FRONTEND_DIR / "ufanet-key-history-card.js"
 _KEY_HISTORY_CARD_URL = "/ufanet_intercom/ufanet-key-history-card.js"
-_KEY_HISTORY_CARD_MODULE_URL = f"{_KEY_HISTORY_CARD_URL}?v=0.33.1"
+_KEY_HISTORY_CARD_MODULE_URL = f"{_KEY_HISTORY_CARD_URL}?v=0.34.0"
 _PRIVATE_CAMERA_CARD_PATH = _FRONTEND_DIR / "ufanet-private-camera-card.js"
 _PRIVATE_CAMERA_CARD_URL = "/ufanet_intercom/ufanet-private-camera-card.js"
-_PRIVATE_CAMERA_CARD_MODULE_URL = f"{_PRIVATE_CAMERA_CARD_URL}?v=0.33.1"
+_PRIVATE_CAMERA_CARD_MODULE_URL = f"{_PRIVATE_CAMERA_CARD_URL}?v=0.34.0"
 _BILLING_CARD_PATH = _FRONTEND_DIR / "ufanet-billing-card.js"
 _BILLING_CARD_URL = "/ufanet_intercom/ufanet-billing-card.js"
-_BILLING_CARD_MODULE_URL = f"{_BILLING_CARD_URL}?v=0.33.1"
+_BILLING_CARD_MODULE_URL = f"{_BILLING_CARD_URL}?v=0.34.0"
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 

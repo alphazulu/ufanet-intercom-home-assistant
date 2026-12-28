@@ -12,7 +12,11 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator, UpdateFailed
+from homeassistant.helpers.update_coordinator import (
+    CoordinatorEntity,
+    DataUpdateCoordinator,
+    UpdateFailed,
+)
 
 from .const import CALL_UPDATE_MODE_FCM, DOMAIN
 
@@ -35,13 +39,21 @@ def _snapshot(runtime: dict[str, Any]) -> dict[str, Any]:
     status = manager.status() if requested and manager is not None else {}
     fallback = requested and bool(status.get("fallback_polling_active", True))
     healthy = bool(
-        status.get("active") and status.get("listener_running")
-        and status.get("ufanet_registration_succeeded") and not fallback
+        status.get("active")
+        and status.get("listener_running")
+        and status.get("ufanet_registration_succeeded")
+        and not fallback
     )
     mode = (
-        "polling" if not requested else
-        "configuration_error" if runtime.get("fcm_config_error_type") else
-        "healthy" if healthy else "fallback" if fallback else "error"
+        "polling"
+        if not requested
+        else "configuration_error"
+        if runtime.get("fcm_config_error_type")
+        else "healthy"
+        if healthy
+        else "fallback"
+        if fallback
+        else "error"
     )
     return {
         "fcm_health": mode,
@@ -62,8 +74,12 @@ class FcmDiagnosticsCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, runtime: dict[str, Any]) -> None:
         super().__init__(
-            hass, _LOGGER, name="Ufanet FCM diagnostics", config_entry=entry,
-            update_interval=timedelta(seconds=15), always_update=False,
+            hass,
+            _LOGGER,
+            name="Ufanet FCM diagnostics",
+            config_entry=entry,
+            update_interval=timedelta(seconds=15),
+            always_update=False,
         )
         self._entry = entry
         self._runtime = runtime
@@ -75,7 +91,9 @@ class FcmDiagnosticsCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return _snapshot(self._runtime)
 
 
-def diagnostics_coordinator(hass: HomeAssistant, entry: ConfigEntry) -> FcmDiagnosticsCoordinator | None:
+def diagnostics_coordinator(
+    hass: HomeAssistant, entry: ConfigEntry
+) -> FcmDiagnosticsCoordinator | None:
     runtime = hass.data[DOMAIN][entry.entry_id]
     if "call_update_mode" not in runtime:
         return None
@@ -90,7 +108,9 @@ class _FcmEntity(CoordinatorEntity[FcmDiagnosticsCoordinator]):
     _attr_has_entity_name = True
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
-    def __init__(self, coordinator: FcmDiagnosticsCoordinator, entry: ConfigEntry, key: str) -> None:
+    def __init__(
+        self, coordinator: FcmDiagnosticsCoordinator, entry: ConfigEntry, key: str
+    ) -> None:
         super().__init__(coordinator)
         self._key = key
         self._attr_translation_key = key
@@ -106,7 +126,9 @@ class _FcmEntity(CoordinatorEntity[FcmDiagnosticsCoordinator]):
 class UfanetFcmSensor(_FcmEntity, SensorEntity):
     """One allowlisted diagnostic metric."""
 
-    def __init__(self, coordinator: FcmDiagnosticsCoordinator, entry: ConfigEntry, key: str) -> None:
+    def __init__(
+        self, coordinator: FcmDiagnosticsCoordinator, entry: ConfigEntry, key: str
+    ) -> None:
         super().__init__(coordinator, entry, key)
         if key in {"fcm_last_push", "fcm_last_sip_push"}:
             self._attr_device_class = SensorDeviceClass.TIMESTAMP
@@ -137,7 +159,13 @@ class UfanetFcmFallbackSensor(_FcmEntity, BinarySensorEntity):
 
 
 SENSOR_KEYS = (
-    "fcm_health", "fcm_transport", "fcm_reconnects", "fcm_failures",
-    "fcm_pushes", "fcm_sip_pushes", "fcm_last_sip_push", "fcm_last_push",
+    "fcm_health",
+    "fcm_transport",
+    "fcm_reconnects",
+    "fcm_failures",
+    "fcm_pushes",
+    "fcm_sip_pushes",
+    "fcm_last_sip_push",
+    "fcm_last_push",
     "fcm_polling_interval",
 )

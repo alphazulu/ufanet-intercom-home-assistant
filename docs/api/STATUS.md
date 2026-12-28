@@ -17,6 +17,7 @@ See the account reference for the Home Assistant billing and journal services an
 | Notifications | `GET /api/v1/notifications/?page=1` | **Confirmed** | Ufanet JWT. The journal uses `title`, `body` and `created_at`; `next` indicates another page. |
 | Billing | `GET smartmoney.ufanet.ru/api/v1/invoices/` | **Confirmed** | Ufanet JWT, `count/next/previous/results` envelope. Checked invoices represented amounts as strings and used the `executed` status. |
 | Billing | `GET /api/v0/contract_info/get_all_contract/`, `GET /api/v0/camera_agent/customers/balance_detail/` | **Observed** | The Android app uses these for billing details. The checked account received HTTP 403. Contract balance is available through `GET /api/v0/contract/`. |
+| Billing | `POST my.ufanet.ru/api/v0/token/`, `GET /api/v0/service_management/get_balance_detail/` | **Experimental** | The portal declined the tested account login. History parsing was verified with fixtures. |
 | Billing | `POST /api/v1/invoices/{id}/payment_url/` | **Observed** | Android requests a new link. The component opens the Ufanet account or a supported link already present on an unpaid invoice. |
 | FCM | `POST /api/v0/fcm/` | **Confirmed** | Android 4.0.14 registration body successfully used by headless Windows/Python client |
 | FCM | Headless FIS/GCM/MCS receive | **Confirmed** | Real Ufanet push received through `mtalk.google.com:5228` without Android/Google Play Services |

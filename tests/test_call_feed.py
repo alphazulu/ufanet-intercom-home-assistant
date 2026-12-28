@@ -103,3 +103,32 @@ def test_invalid_timestamp_and_cross_account_identity():
     b=call_feed_row(raw(when="2026-07-01T05:00:00Z"))
     assert a==b
     assert merge_feed([a],[b])==[a]
+
+
+async def test_unnamed_intercom_does_not_expose_provider_id(hass):
+    admin = await hass.auth.async_create_user("Admin", group_ids=[GROUP_ID_ADMIN])
+    rt = runtime([raw()], [], name=None)
+    rt["coordinator"].data[1]["id"] = 987654321
+    rt["call_coordinator"].recent_call_feed = None
+    rt["call_coordinator"].data = {"A": raw()}
+    hass.data[DOMAIN] = {"one": rt}
+    async_setup_call_feed_service(hass)
+    result = await call(hass, admin)
+    assert result["events"][0]["intercom"] == "Ufanet"
+    assert "987654321" not in repr(result)
+    assert call_feed_row(raw(when="2026-01-01T10:00:00")) is None
+    assert call_feed_row(raw(when=None)) is None
+
+
+async def test_unloaded_account_cannot_finish_call_history_request(hass):
+    admin = await hass.auth.async_create_user("Admin", group_ids=[GROUP_ID_ADMIN])
+    rt = runtime([raw()], [])
+    hass.data[DOMAIN] = {"one": rt}
+    async_setup_call_feed_service(hass)
+
+    async def unload(**_kwargs):
+        hass.data[DOMAIN].pop("one")
+        return [raw()]
+
+    rt["api"].async_get_call_history.side_effect = unload
+    assert await call(hass, admin, load_history=True) == {"events": [], "partial": True}

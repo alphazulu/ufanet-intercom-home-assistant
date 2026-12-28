@@ -3,22 +3,22 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
-from decimal import Decimal, InvalidOperation
+from datetime import datetime, tzinfo
+from decimal import Decimal
 import hashlib
 import json
 from time import monotonic, time
 from typing import Any
 from weakref import WeakKeyDictionary
-from zoneinfo import ZoneInfo
+from homeassistant.util import dt as dt_util
 
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.exceptions import HomeAssistantError
 
 from .account_services import resolve_account, optional_account_date
-from .balance_cache import CACHE_SCHEMA, balance_snapshot, cache_limits
-from .api import UfanetApi, UfanetApiError, UfanetResponseError
+from .balance_cache import CACHE_SCHEMA, balance_snapshot, cache_limits, decimal_amount, money
+from .api import UfanetApi, UfanetApiError, UfanetConnectionError, UfanetResponseError
 from .const import DOMAIN
 
 _MAX_CONTRACTS = 50
@@ -29,21 +29,6 @@ _LOCKS: WeakKeyDictionary = WeakKeyDictionary()
 
 def _text(value: Any) -> str | None:
     return value[:250] if isinstance(value, str) and value else None
-
-
-def _decimal(value: Any) -> Decimal | None:
-    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
-        return None
-    try:
-        n = Decimal(str(value))
-    except InvalidOperation:
-        return None
-    return n if n.is_finite() else None
-
-
-def _money(value: Any) -> str | None:
-    n = _decimal(value)
-    return str(n) if n is not None else None
 
 
 def _timestamp(value: Any) -> int | None:
@@ -70,9 +55,20 @@ def _index(payload: Any) -> list[dict[str, Any]]:
             raise UfanetResponseError("Unexpected contract item")
         title = _text(item.get("title"))
         cid, bid = item.get("contract_id"), item.get("billing_id")
-        if not title or isinstance(cid, bool) or not isinstance(cid, (int, str)) or not isinstance(bid, (int, str)) or isinstance(bid, bool):
+        if (
+            not title
+            or isinstance(cid, bool)
+            or not isinstance(cid, (int, str))
+            or not isinstance(bid, (int, str))
+            or isinstance(bid, bool)
+        ):
             raise UfanetResponseError("Missing contract reference")
-        reference = {"title": title, "address": _text(item.get("address")), "contract_id": cid, "billing_id": bid}
+        reference = {
+            "title": title,
+            "address": _text(item.get("address")),
+            "contract_id": cid,
+            "billing_id": bid,
+        }
         if title in result and result[title] != reference:
             raise UfanetResponseError("Ambiguous contract reference")
         result[title] = reference
@@ -82,9 +78,17 @@ def _index(payload: Any) -> list[dict[str, Any]]:
 
 
 def _normalize(payload: Any, item: dict[str, Any]) -> dict[str, Any]:
-    if not isinstance(payload, dict) or payload.get("status") != "ok" or not isinstance(payload.get("detail"), list):
+    if (
+        not isinstance(payload, dict)
+        or payload.get("status") != "ok"
+        or not isinstance(payload.get("detail"), list)
+    ):
         raise UfanetResponseError("Contract details unavailable")
-    matches = [row for row in payload["detail"] if isinstance(row, dict) and row.get("contract_title") == item["title"]]
+    matches = [
+        row
+        for row in payload["detail"]
+        if isinstance(row, dict) and row.get("contract_title") == item["title"]
+    ]
     if len(matches) != 1:
         raise UfanetResponseError("Contract response mismatch")
     row = matches[0]
@@ -102,20 +106,23 @@ def _normalize(payload: Any, item: dict[str, Any]) -> dict[str, Any]:
         name = _text(service.get("service_title_name")) or _text(service.get("service_title"))
         if not name or code is None:
             raise UfanetResponseError("Service status or name missing")
-        output.append({
-            "name": name,
-            "tariff": _text(tariff.get("title")),
-            "speed": _text(tariff.get("speed")),
-            "cost": _money(service.get("cost")),
-            "status": _text(service.get("service_status")),
-            "status_code": code,
-            "started": optional_account_date(service.get("date_from")),
-            "period_end": _timestamp(service.get("period_end")),
-        })
+        output.append(
+            {
+                "name": name,
+                "tariff": _text(tariff.get("title")),
+                "speed": _text(tariff.get("speed")),
+                "cost": money(service.get("cost")),
+                "status": _text(service.get("service_status")),
+                "status_code": code,
+                "started": optional_account_date(service.get("date_from")),
+                "period_end": _timestamp(service.get("period_end")),
+            }
+        )
     return {
-        "title": item["title"], "address": item["address"],
-        "balance": _money(balance.get("output_saldo")),
-        "recommended": _money(balance.get("recommended")),
+        "title": item["title"],
+        "address": item["address"],
+        "balance": money(balance.get("output_saldo")),
+        "recommended": money(balance.get("recommended")),
         "services": output,
         "available": True,
     }
@@ -124,19 +131,24 @@ def _normalize(payload: Any, item: dict[str, Any]) -> dict[str, Any]:
 def _alerts(contracts: list[dict[str, Any]], now: float) -> list[dict[str, Any]]:
     alerts = []
     for contract in contracts:
-        balance = _decimal(contract.get("balance"))
-        recommended = _decimal(contract.get("recommended"))
+        balance = decimal_amount(contract.get("balance"))
+        recommended = decimal_amount(contract.get("recommended"))
         if not contract.get("available") or balance is None:
             continue
         due = []
         for svc in contract["services"]:
-            cost = _decimal(svc.get("cost"))
+            cost = decimal_amount(svc.get("cost"))
             end, status = svc["period_end"], svc["status_code"]
             if cost is None or cost <= 0 or end is None:
                 continue
             if status == 0 and now - _WINDOW <= end <= now + _WINDOW:
                 due.append((svc, cost, "overdue" if end <= now else "soon"))
-            elif status == 2 and now - _WINDOW <= end <= now and recommended is not None and recommended > 0:
+            elif (
+                status == 2
+                and now - _WINDOW <= end <= now
+                and recommended is not None
+                and recommended > 0
+            ):
                 due.append((svc, cost, "disabled"))
         if not due:
             continue
@@ -146,16 +158,19 @@ def _alerts(contracts: list[dict[str, Any]], now: float) -> list[dict[str, Any]]
         # active paid periods actually ending within the warning window.
         if (recommended is None or recommended <= 0) and shortage <= 0:
             continue
-        alerts.append({
-            "title": contract["title"], "address": contract["address"],
-            "balance": contract["balance"],
-            "recommended": contract["recommended"],
-            "estimated_shortage": str(shortage),
-            "services": [
-                {"name": svc["name"], "period_end": svc["period_end"], "state": level}
-                for svc, _cost, level in due
-            ],
-        })
+        alerts.append(
+            {
+                "title": contract["title"],
+                "address": contract["address"],
+                "balance": contract["balance"],
+                "recommended": contract["recommended"],
+                "estimated_shortage": str(shortage),
+                "services": [
+                    {"name": svc["name"], "period_end": svc["period_end"], "state": level}
+                    for svc, _cost, level in due
+                ],
+            }
+        )
     return alerts
 
 
@@ -164,52 +179,100 @@ async def _fetch(api: UfanetApi) -> dict[str, Any]:
     result = []
     for item in index:
         try:
-            row = _normalize(await api.async_get_contract_detail(item["contract_id"], item["billing_id"]), item)
+            row = _normalize(
+                await api.async_get_contract_detail(item["contract_id"], item["billing_id"]), item
+            )
         except UfanetApiError:
-            row = {"title": item["title"], "address": item["address"], "available": False, "balance": None, "recommended": None, "services": []}
+            row = {
+                "title": item["title"],
+                "address": item["address"],
+                "available": False,
+                "balance": None,
+                "recommended": None,
+                "services": [],
+            }
         result.append(row)
-    return {"contracts": result, "complete": bool(result) and all(row["available"] for row in result)}
+    return {
+        "contracts": result,
+        "complete": bool(result) and all(row["available"] for row in result),
+    }
 
 
-def _signature(alerts: list[dict[str, Any]], timezone: ZoneInfo) -> str:
+def _signature(alerts: list[dict[str, Any]], timezone: tzinfo) -> str:
     """Deduplicate by service, local due date and state, not provider seconds."""
     identity = sorted(
-        (alert["title"], service["name"], datetime.fromtimestamp(service["period_end"], timezone).date().isoformat(), service["state"])
-        for alert in alerts for service in alert["services"]
+        (
+            alert["title"],
+            service["name"],
+            datetime.fromtimestamp(service["period_end"], timezone).date().isoformat(),
+            service["state"],
+        )
+        for alert in alerts
+        for service in alert["services"]
     )
-    return hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest() if identity else ""
+    return (
+        hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
+        if identity
+        else ""
+    )
 
 
-async def _details(api: UfanetApi, timezone: ZoneInfo, force: bool = False) -> dict[str, Any]:
+async def _details(api: UfanetApi, timezone: tzinfo, force: bool = False) -> dict[str, Any]:
     lock = _LOCKS.setdefault(api, asyncio.Lock())
     async with lock:
         snapshot = await balance_snapshot(api, force)
         cached = _CACHE.get(api)
         hit = (
-            not force and cached is not None and cached[0] == snapshot["generation"]
+            not force
+            and cached is not None
+            and cached[0] == snapshot["generation"]
             and monotonic() - cached[1] < cache_limits(api)[1]
         )
         if hit:
             data, fetched_at = cached[2], cached[3]
         else:
-            data = await _fetch(api)
+            try:
+                data = await _fetch(api)
+            except UfanetConnectionError as err:
+                if err.http_status != 403:
+                    raise
+                data = {
+                    "complete": False,
+                    "unavailable_reason": "contract_access",
+                    "contracts": [
+                        {**row, "available": False, "services": []}
+                        for row in snapshot["contracts"]
+                    ],
+                }
             fetched_at = int(time())
             if data["complete"]:
                 _CACHE[api] = (snapshot["generation"], monotonic(), data, fetched_at)
         alerts = _alerts(data["contracts"], time()) if data["complete"] else []
-        return {**data, "alerts": alerts, "signature": _signature(alerts, timezone),
-                "fetched_at": fetched_at, "balance_checked_at": snapshot["checked_at"], "cached": bool(hit)}
+        return {
+            **data,
+            "alerts": alerts,
+            "signature": _signature(alerts, timezone),
+            "fetched_at": fetched_at,
+            "balance_checked_at": snapshot["checked_at"],
+            "cached": bool(hit),
+        }
 
 
 def async_setup_contract_details_service(hass: HomeAssistant) -> None:
     async def get_contract_details(call: ServiceCall) -> ServiceResponse:
         _, api = resolve_account(hass, call)
         try:
-            return await _details(api, ZoneInfo(hass.config.time_zone), call.data.get("force", False))
-        except UfanetApiError as err:
-            raise HomeAssistantError("Unable to load Ufanet contract details") from err
+            return await _details(
+                api, dt_util.get_default_time_zone(), call.data.get("force", False)
+            )
+        except UfanetApiError:
+            raise HomeAssistantError("Unable to load Ufanet contract details") from None
 
     async_register_admin_service(
-        hass, DOMAIN, "get_contract_details", get_contract_details,
-        schema=CACHE_SCHEMA, supports_response=SupportsResponse.ONLY,
+        hass,
+        DOMAIN,
+        "get_contract_details",
+        get_contract_details,
+        schema=CACHE_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
     )

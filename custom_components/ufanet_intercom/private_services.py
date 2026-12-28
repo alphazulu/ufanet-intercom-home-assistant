@@ -41,6 +41,7 @@ from .const import (
     MAX_EXPORT_RETENTION_DAYS,
     MAX_EXPORT_TOTAL_MB,
 )
+from .entity import device_entry_ids
 from .private_runtime import UfanetPrivateCameraRuntime
 from .service_permissions import register_device_service
 from .services import (
@@ -143,7 +144,7 @@ def _resolve_private_target(
 
     runtimes = hass.data.get(DOMAIN, {})
     matches = []
-    for entry_id in device.config_entries:
+    for entry_id in device_entry_ids(device):
         runtime = runtimes.get(entry_id)
         if not isinstance(runtime, dict):
             continue

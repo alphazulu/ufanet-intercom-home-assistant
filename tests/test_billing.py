@@ -367,3 +367,21 @@ async def test_permanent_failure_keeps_daily_cadence_after_restart(hass, monkeyp
 ])
 def test_billing_retry_is_limited_to_transient_failures(error, retry):
     assert billing._is_transient_billing_error(error) is retry
+
+
+async def test_manual_refresh_bypasses_cached_balance_and_skips_optional_invoices(hass, api):
+    hass.data[DOMAIN] = {"entry": {"api": api}}
+    async_setup_billing_service(hass)
+    api.async_get_billing_contracts = AsyncMock(side_effect=[
+        [{"title": "Account", "balance": "5"}],
+        [{"title": "Account", "balance": "13"}],
+    ])
+    api.async_get_billing_invoices = AsyncMock()
+    first = await _call(hass, include_invoices=False)
+    assert first["contracts"][0]["balance"] == "5"
+    assert (await _call(hass, include_invoices=False))["contracts"] == first["contracts"]
+    refreshed = await _call(hass, include_invoices=False, force=True)
+    assert refreshed["contracts"][0]["balance"] == "13"
+    assert refreshed["invoices"] is None and not refreshed["has_more"]
+    assert api.async_get_billing_contracts.await_count == 2
+    api.async_get_billing_invoices.assert_not_awaited()

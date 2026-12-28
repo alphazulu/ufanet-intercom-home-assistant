@@ -9,7 +9,7 @@ class Element {
   }
   append(node) { this.children.push(node); }
   replaceChildren() { this.children = []; }
-  addEventListener() {}
+  addEventListener(type, handler) { this[type] = handler; }
   setAttribute() {}
   attachShadow() { this.shadowRoot = new Element(); }
 }
@@ -43,6 +43,19 @@ async function run() {
       return { response: { contracts: [{ title: "Test A", balance: "0" }, { title: "Test B", balance: "10" }, { title: "Test C", balance: "12" }] }};
     },
   };
+  const findButton = (node, label) => node.textContent === label
+    ? node : node.children.map(child => findButton(child, label)).find(Boolean);
+  for (const tag of ["ufanet-billing-card", "ufanet-notifications-card"]) {
+    const panel = new classes[tag]();
+    panel.localName = tag;
+    panel.setConfig({});
+    panel.hass = hass;
+    await findButton(panel.shadowRoot, "Load").click();
+    await findButton(panel.shadowRoot, "Refresh").click();
+    assert.equal(calls[0].service_data.force, undefined);
+    assert.equal(calls[1].service_data.force, tag === "ufanet-billing-card" ? true : undefined);
+    calls = [];
+  }
   card.setConfig({ config_entry_id: "fixture" });
   card.hass = hass;
   await card._load();
@@ -96,6 +109,12 @@ async function run() {
   assert(viewHistory.includes("Internet"));
   history.hass = {...hass, user:{id:"other",is_admin:false}};
   assert(!texts(history.shadowRoot).includes("Internet"));
+  history.hass = { ...hass, callWS: async () => ({ response: {
+    complete: false, unavailable_reason: "portal_login",
+  } }) };
+  await history._load(true);
+  assert(texts(history.shadowRoot).some(value => value?.includes("declined this account")));
+  assert(!texts(history.shadowRoot).includes("Example contract"));
   console.log("PASS contracts and history: single/multiple accounts, filter, admin guard");
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

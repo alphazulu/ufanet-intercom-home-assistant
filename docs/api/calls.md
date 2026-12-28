@@ -108,3 +108,9 @@ See [../notifications.md](../notifications.md) for the delivery sequence, Androi
 live-validation, same-device safety model and the documented waiver for the unavailable
 second-Ufanet-device negative live test. The Android notification block has no remaining
 hard release gate; iOS action delivery is not live-tested.
+
+## Unified call feed
+
+Administrators can use `ufanet_intercom.get_call_feed` or open **More → Calls**. Omitting `config_entry_id` combines all loaded accounts. The default `limit` is 50 events and the allowed range is 1–100. Events are ordered newest first, with UTC timestamps displayed in the Home Assistant time zone.
+
+The service reads coordinator data by default. With `load_history: true` it requests up to four pages of 25 calls per account and caches the result for 60 seconds. The `partial` flag indicates an incomplete response. Each event contains an opaque `id`, `called_at` and an `intercom` display label. Unnamed intercoms use “Ufanet”.

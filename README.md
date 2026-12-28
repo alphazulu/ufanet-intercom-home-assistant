@@ -28,9 +28,9 @@ Custom Home Assistant integration for Ufanet / «Умный дом» intercoms u
 - Options Flow and privacy-conscious Home Assistant diagnostics.
 - Unified Lovelace card: `custom:ufanet-intercom-card`.
 
-## v0.33.1
+## v0.34.0
 
-**v0.33.1** opens the live view first, adds HLS and RTSP selection, simplifies the Lovelace card and improves daily invoice checks. [Changelog](CHANGELOG.md#0331)
+**v0.34.0** adds HLS and RTSP selection, a unified call feed, contract details, balance history, FCM diagnostics and regional UCAMS discovery. [Changelog](CHANGELOG.md#0340)
 
 ### Upgrading from v0.32.1
 
@@ -105,13 +105,13 @@ On these older supported Home Assistant versions, search for **Ufanet Intercom**
 
 ## Lovelace card
 
-Home Assistant registers and updates the card resources in Lovelace storage mode. For a manually managed resource, use this JavaScript module URL for v0.33.1.
+Home Assistant registers and updates the card resources in Lovelace storage mode. For a manually managed resource, use this JavaScript module URL for v0.34.0.
 
 ```text
-/ufanet_intercom/ufanet-archive-card.js?v=0.33.1
+/ufanet_intercom/ufanet-archive-card.js?v=0.34.0
 ```
 
-In storage mode the integration migrates the legacy **Devices** URL and removes duplicate Ufanet resources. For a manually managed **Devices** resource, use `/ufanet_intercom/ufanet-authorized-devices-card.js?v=0.33.1`.
+In storage mode the integration migrates the legacy **Devices** URL and removes duplicate Ufanet resources. For a manually managed **Devices** resource, use `/ufanet_intercom/ufanet-authorized-devices-card.js?v=0.34.0`.
 
 Minimal card:
 
@@ -127,6 +127,8 @@ The intercom card includes these tabs.
 
 - **LIVE** — video, door control, latest call and jump-to-call recording.
 - **АРХИВ** — timeline, call/motion markers, MP4 export and export media library.
+- **Calls** — unified read-only call history for administrators.
+- **Services** and **Balance history** — contract details and transactions when supported by the account.
 - **ГОСТИ** — shared invitations, accepted guest access, temporary keys and revoke actions.
 - **УСТРОЙСТВА / DEVICES** — provider authorized-device inventory, Home Assistant ownership protection, canonical targeted/bulk `logout_device` revocation, plus a collapsed advanced FCM section for direct `DELETE /api/v0/fcm/` cleanup with an explicit refresh-authorization warning.
 - **KEYS / КЛЮЧИ** — physical-key inventory, **All passages** or one key's history, enrollment on supported intercoms and rename for administrators through opaque `key_ref`.
@@ -142,7 +144,7 @@ The archive puts the date, time and timeline below its player. Expand **Playback
 
 ### Standalone UCAMS cameras (since v0.32.0)
 
-When the account exposes UCAMS cameras that are not attached to an intercom, the integration creates separate Home Assistant devices for them. The same `custom:ufanet-intercom-card` configuration can point to a standalone live-camera entity. The card then keeps only the **LIVE** and **ARCHIVE** surfaces and removes door, call, guest, authorized-device, physical-key and intercom-diagnostics controls.
+When the account exposes UCAMS cameras that are not attached to an intercom, the integration creates separate Home Assistant devices for them. The same `custom:ufanet-intercom-card` configuration can point to a standalone live-camera entity. The card keeps the camera and account sections and hides door, call, guest, authorized-device, physical-key and intercom-diagnostics controls.
 
 The standalone-camera path includes live HLS, JPEG snapshots, archive position/navigation, motion events and timeline markers, and manual MP4 export/library management. Home Assistant sees only a stable opaque camera reference; provider camera numbers, media tokens, server domains and raw analytics rows remain internal.
 
@@ -170,6 +172,21 @@ python tools/research/fcm_probe_py/extract_firebase_config.py /path/to/decompile
 ```
 
 Copy the result to `/config/ufanet_intercom/firebase_config.json`, choose `fcm`, and keep the default relative path `ufanet_intercom/firebase_config.json`. The integration reads the file but does not copy Firebase values into ConfigEntry or diagnostics. See [FCM API notes](docs/api/fcm.md).
+
+### Native FCM diagnostics
+
+One diagnostic device per integration account exposes FCM health (polling, configuration error, healthy, fallback or error), transport state, reconnects, consecutive failures, total and SIP push counts, last push timestamps, current call-history polling interval and a fallback binary sensor. The latter is on only when FCM was requested but normal polling is used as fallback; intentionally selected polling is not an error. When FCM is not available, transport, counters and timestamps are unknown. Counters are process-local and reset after an integration reload. The account-level metrics sample in-memory state every 15 seconds without API requests, credentials or message contents. Healthy FCM still retains safety polling. Enable/use the diagnostic entities in dashboards and automations; no administrator token or REST diagnostics sensor is needed.
+
+### Unified intercom call feed
+
+Open **More → Calls** to see recent calls across all loaded Ufanet accounts. To display the feed separately, add this Lovelace card.
+
+```yaml
+type: custom:ufanet-call-feed-card
+limit: 50
+```
+
+The card is included in the existing archive card resource. Optionally select one account with `config_entry_id`; omit it for all accounts. The default card uses the call coordinator's existing in-memory history and incoming call events; **Load history** explicitly requests up to four pages (25 records each) per selected account, cached for 60 seconds. No additional polling is scheduled. Times are displayed in the Home Assistant configured timezone. The read-only `ufanet_intercom.get_call_feed` service and card are administrator-only, return no media URLs, flat numbers, or provider camera identifiers and cannot open doors. History is bounded to 100 unique calls, and incomplete account refreshes preserve available data.
 
 ## Incoming-call automations and Companion notifications
 
@@ -255,6 +272,8 @@ Billing information is available to Home Assistant administrators. The card load
 
 ### Contract service details
 
+Administrators can open **More → Services** or **More → Balance history** in the intercom card for the selected device’s account.
+
 Use the administrator-only service `ufanet_intercom.get_contract_details` to read the available contracts, service status, tariffs, costs, and paid-period end times. The independent card can show all contracts or automatically select the contracts whose provider address matches an explicit address:
 
 ```yaml
@@ -266,11 +285,13 @@ type: custom:ufanet-contract-details-card
 
 Select **Load** or **Refresh**. The all-contract view includes the balance-only entries even when service details are unavailable. Address matching normalizes letter case, spaces and comma spacing; it does not guess equivalent addresses. Payment candidates appear first. Existing invoice and notification cards are unchanged.
 
-The read-only service returns a 3-minute cached complete response, or explicit unavailable rows for partial results. The `alerts` list estimates a shortage only for positive-cost services near the end of their paid period (within 3 days); a provider recommendation, when positive, also qualifies. A recently disabled service with a positive provider recommendation can qualify. `signature` is an opaque stable hash of contract, service, local due date and alert state for deduplication. Use an HA automation on a daily time trigger: call the service with `response_variable`, require `complete: true`, compare `signature` to the last saved value, and send a notification only when the non-empty signature differs. Clear the saved signature when a complete check returns no alerts. Partial responses never produce or clear payment warnings. No payments, renewals, or service changes are performed.
+Partial responses mark unavailable contracts explicitly. The `alerts` list estimates a shortage only for positive-cost services near the end of their paid period (within 3 days); a provider recommendation, when positive, also qualifies. A recently disabled service with a positive provider recommendation can qualify. `signature` is an opaque stable hash of contract, service, local due date and alert state for deduplication. Use an HA automation on a daily time trigger: call the service with `response_variable`, require `complete: true`, compare `signature` to the last saved value, and send a notification only when the non-empty signature differs. Clear the saved signature when a complete check returns no alerts. Partial responses never produce or clear payment warnings. No payments, renewals, or service changes are performed.
 
 The service calls the provider's authorized contract index and then reads the detail endpoint (a read-only POST) for each discovered reference. It returns only display fields to administrators; raw provider identifiers, phone numbers, tokens and unrelated financial records are not exposed. The computed shortage is an estimate, not an invoice or payment request; verify actual amounts in the official account.
 
 ### Balance history and refresh cadence
+
+Availability depends on the account. If the provider denies service details, the Services card shows available balances. If the portal rejects a login, the history card explains the issue and links to the Ufanet portal.
 
 Administrators can use `ufanet_intercom.get_billing_history` (1–12 calendar months, default 12) or add the card below. It shows charges, payments, refunds and operation details, with optional account selection. Missing months remain unavailable, and the current month is incomplete. Only sanitized values are returned; no receipts, payment comments or credentials are exposed. The web history endpoint uses the same configured Ufanet username/password against the fixed first-party `my.ufanet.ru` origin, independently of the intercom token.
 
@@ -329,18 +350,3 @@ Commercial use, modification, redistribution, sublicensing, and inclusion in pro
 ## Repository
 
 https://github.com/alphazulu/ufanet-intercom-home-assistant
-
-### Native FCM diagnostics
-
-One diagnostic device per integration account exposes FCM health (polling, configuration error, healthy, fallback or error), transport state, reconnects, consecutive failures, total and SIP push counts, last push timestamps, current call-history polling interval and a fallback binary sensor. The latter is on only when FCM was requested but normal polling is used as fallback; intentionally selected polling is not an error. When FCM is not available, transport, counters and timestamps are unknown. Counters are process-local and reset after an integration reload. The account-level metrics sample in-memory state every 15 seconds without API requests, credentials or message contents. Healthy FCM still retains safety polling. Enable/use the diagnostic entities in dashboards and automations; no administrator token or REST diagnostics sensor is needed.
-
-### Unified intercom call feed
-
-Add a single Lovelace card to show recent calls from all loaded Ufanet accounts and their currently available intercoms, newest first:
-
-```yaml
-type: custom:ufanet-call-feed-card
-limit: 50
-```
-
-The card is included in the existing archive card resource. Optionally select one account with `config_entry_id`; omit it for all accounts. The default card uses the call coordinator's existing in-memory history and incoming call events; **Load history** explicitly requests up to four pages (25 records each) per selected account, cached for 60 seconds. No additional polling is scheduled. Times are displayed in the Home Assistant configured timezone. The read-only `ufanet_intercom.get_call_feed` service and card are administrator-only, return no media URLs, flat numbers, or provider camera identifiers and cannot open doors. History is bounded to 100 unique calls, and incomplete account refreshes preserve available data.

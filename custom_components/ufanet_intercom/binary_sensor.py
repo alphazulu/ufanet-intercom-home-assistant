@@ -33,7 +33,6 @@ async def async_setup_entry(
         if skud.get("cctv_number")
     )
 
-
     fcm = diagnostics_coordinator(hass, entry)
     if fcm is not None:
         async_add_entities([UfanetFcmFallbackSensor(fcm, entry)])

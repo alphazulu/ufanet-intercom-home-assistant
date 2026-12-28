@@ -67,10 +67,12 @@ def test_healthy_snapshot_is_privacy_minimized_and_timestamp_aware():
     assert snapshot["fcm_fallback"] is False
     assert snapshot["fcm_last_push"] == datetime(2026, 7, 1, 10, 30, tzinfo=timezone.utc)
     assert snapshot["fcm_last_sip_push"] is None
+    manager.status.return_value["last_sip_push_at"] = "not-a-date"
     assert "not-exposed" not in repr(snapshot)
     manager.status.assert_called_once_with()
     manager.status.return_value["ufanet_registration_succeeded"] = False
     assert _snapshot(runtime)["fcm_health"] == "error"
+    assert _snapshot(runtime)["fcm_last_sip_push"] is None
     manager.status.return_value["fallback_polling_active"] = True
     assert _snapshot(runtime)["fcm_health"] == "fallback"
 

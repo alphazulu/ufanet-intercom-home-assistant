@@ -28,6 +28,7 @@ from .const import (
     SERVICE_UNREGISTER_FCM_REGISTRATION,
     SERVICE_UNREGISTER_OTHER_FCM_REGISTRATIONS,
 )
+from .entity import device_entry_ids
 from .fcm_sessions import (
     EXPECTED_SESSION_REFS,
     confirmed_session_targets,
@@ -44,7 +45,7 @@ _AUTHORIZED_DEVICES_CARD_PATH = (
 )
 _AUTHORIZED_DEVICES_CARD_URL = "/ufanet_intercom/ufanet-authorized-devices-card.js"
 _LEGACY_AUTHORIZED_DEVICES_CARD_URL = "/ufanet_intercom/frontend/ufanet-authorized-devices-card.js"
-_AUTHORIZED_DEVICES_CARD_MODULE_URL = f"{_AUTHORIZED_DEVICES_CARD_URL}?v=0.33.1"
+_AUTHORIZED_DEVICES_CARD_MODULE_URL = f"{_AUTHORIZED_DEVICES_CARD_URL}?v=0.34.0"
 _FRONTEND_SETUP_GUARD = f"_{DOMAIN}_authorized_devices_frontend_setup"
 
 _REF = vol.All(cv.string, vol.Match(r"^[0-9a-f]{24}$"))
@@ -141,7 +142,7 @@ def _runtime_for_device(hass: HomeAssistant, device_id: str) -> dict[str, Any]:
 
     matches = [
         runtimes[entry_id]
-        for entry_id in device.config_entries
+        for entry_id in device_entry_ids(device)
         if entry_id in runtimes and isinstance(runtimes[entry_id], dict)
     ]
     if len(matches) != 1:

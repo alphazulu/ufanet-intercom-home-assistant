@@ -1,7 +1,12 @@
 # Changelog
 
-## 0.33.1
+## 0.34.0
 
+- Discover the regional UCAMS origin from trusted contract metadata and separate media authorization failures from account reauthentication. [#22](https://github.com/alphazulu/ufanet-intercom-home-assistant/pull/22)
+- Add admin-only contract service details, payment estimates and up to 12 months of balance history. Manual refresh bypasses the shared per-account cache. Account permissions determine access to service details and the separate web portal used for history. [#23](https://github.com/alphazulu/ufanet-intercom-home-assistant/pull/23)
+- Add ten native FCM diagnostics per account using in-memory state. [#24](https://github.com/alphazulu/ufanet-intercom-home-assistant/pull/24)
+- Add an admin-only unified call feed with bounded on-demand history and a generic label for unnamed devices. [#25](https://github.com/alphazulu/ufanet-intercom-home-assistant/pull/25)
+- Use the current Home Assistant device ownership field with compatibility for earlier and composite devices.
 - Open LIVE by default in the intercom card and place secondary sections behind a compact More control.
 - Put door control and the latest call next to the live player, group stream controls, and move archive playback ahead of the timeline and expandable options.
 - Added per-camera HLS and RTSP selection for live video in Home Assistant and the Lovelace card.

@@ -4,6 +4,7 @@
   const CARD_TAG = "ufanet-intercom-card";
   const EXTENSION_MARK = Symbol.for("ufanet_intercom.private_camera_card");
   const INTERCOM_ONLY_TABS = new Set([
+    "calls",
     "guests",
     "sessions",
     "diagnostics",
