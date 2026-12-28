@@ -59,6 +59,9 @@
   },
   "entity": {
     "binary_sensor": {
+      "fcm_fallback": {
+        "name": "Резервный опрос FCM"
+      },
       "incoming_call": {
         "name": "Входящий звонок"
       }
@@ -105,6 +108,40 @@
       }
     },
     "sensor": {
+      "fcm_health": {
+        "name": "Состояние FCM",
+        "state": {
+          "polling": "Опрос",
+          "configuration_error": "Ошибка конфигурации",
+          "healthy": "Работает",
+          "fallback": "Резервный опрос",
+          "error": "Ошибка"
+        }
+      },
+      "fcm_transport": {
+        "name": "Транспорт FCM"
+      },
+      "fcm_reconnects": {
+        "name": "Переподключения FCM"
+      },
+      "fcm_failures": {
+        "name": "Ошибки FCM подряд"
+      },
+      "fcm_pushes": {
+        "name": "Push-сообщения FCM"
+      },
+      "fcm_sip_pushes": {
+        "name": "SIP push-сообщения FCM"
+      },
+      "fcm_last_sip_push": {
+        "name": "Последнее SIP push-сообщение"
+      },
+      "fcm_last_push": {
+        "name": "Последнее push-сообщение FCM"
+      },
+      "fcm_polling_interval": {
+        "name": "Интервал опроса вызовов"
+      },
       "last_call": {
         "name": "Последний вызов"
       },

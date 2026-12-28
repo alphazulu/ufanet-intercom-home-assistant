@@ -15,6 +15,7 @@ from homeassistant.helpers.event import async_call_later
 from .const import DOMAIN, EVENT_INTERCOM_CALL, INCOMING_CALL_STATE_SECONDS
 from .coordinator import UfanetCoordinator
 from .entity import device_info, intercom_ref
+from .fcm_diagnostics import UfanetFcmFallbackSensor, diagnostics_coordinator
 
 
 async def async_setup_entry(
@@ -31,6 +32,11 @@ async def async_setup_entry(
         for skud in coordinator.data.values()
         if skud.get("cctv_number")
     )
+
+
+    fcm = diagnostics_coordinator(hass, entry)
+    if fcm is not None:
+        async_add_entities([UfanetFcmFallbackSensor(fcm, entry)])
 
 
 class UfanetIncomingCallBinarySensor(BinarySensorEntity):

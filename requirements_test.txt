@@ -10,3 +10,6 @@ PyTurboJPEG==1.8.3
 av==17.0.1
 numpy==2.3.2
 firebase-messaging==0.4.5
+
+# HA 2026.8.1 test compatibility: newer habluetooth changes the test API.
+habluetooth==6.26.5
