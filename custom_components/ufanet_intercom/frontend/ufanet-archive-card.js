@@ -4913,3 +4913,131 @@ console.info(
   "background:#0CBA9B;color:white;padding:2px 4px;border-radius:3px 0 0 3px",
   "background:#444;color:white;padding:2px 4px;border-radius:0 3px 3px 0"
 );
+
+// Read-only unified recent-call feed. Uses the existing archive JS resource.
+const CALL_FEED_TAG = "ufanet-call-feed-card";
+const CALL_FEED_MESSAGES = {
+  ru: { title: "Звонки домофонов", load: "Загрузить историю", empty: "Звонков пока нет", partial: "Показаны доступные звонки; история не загружена полностью.", error: "Не удалось загрузить звонки", admin: "Только для администраторов Home Assistant", busy: "Загрузка…" },
+  en: { title: "Intercom call feed", load: "Load history", empty: "No recent calls", partial: "Available calls are shown; history may be incomplete.", error: "Could not load calls", admin: "Home Assistant administrators only", busy: "Loading…" },
+};
+function appendCallFeedElement(parent, tagName, value) {
+  const node = document.createElement(tagName);
+  if (value !== undefined) node.textContent = value;
+  parent.append(node);
+  return node;
+}
+class UfanetCallFeedCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._generation = 0;
+    this._data = null;
+    this._busy = false;
+    this._subscribed = false;
+  }
+  setConfig(config) {
+    const limit = config.limit ?? 50;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("limit must be 1–100");
+    this._config = { ...config, limit };
+    this._reset();
+    this._start();
+    this._render();
+  }
+  set hass(value) {
+    const previous = this._hass;
+    this._hass = value;
+    if (previous?.user?.id !== value?.user?.id || previous?.user?.is_admin !== value?.user?.is_admin || previous?.connection !== value?.connection) {
+      this._reset();
+    }
+    this._start();
+    if (!previous || previous.language !== value.language || previous.config?.time_zone !== value.config?.time_zone || previous.user?.id !== value.user?.id || previous.user?.is_admin !== value.user?.is_admin || previous.connection !== value.connection) this._render();
+  }
+  connectedCallback() { this._start(); }
+  disconnectedCallback() { this._reset(); }
+  getCardSize() { return 5; }
+  _reset() {
+    this._generation++;
+    this._subscribed = false;
+    this._unsubscribe?.();
+    this._unsubscribe = null;
+    clearTimeout(this._debounce);
+    this._busy = false;
+    this._pending = false;
+    this._data = null;
+    this._error = false;
+  }
+  _start() {
+    if (!this.isConnected || !this._config || !this._hass?.user?.is_admin || this._subscribed) return;
+    this._subscribed = true;
+    const generation = this._generation;
+    this._load(false);
+    if (typeof this._hass.connection?.subscribeEvents !== "function") return;
+    this._hass.connection.subscribeEvents(() => {
+      // Do not display or keep the raw event payload. Fetch the sanitized feed.
+      if (generation !== this._generation) return;
+      clearTimeout(this._debounce);
+      this._debounce = setTimeout(() => this._load(false), 350);
+    }, "ufanet_intercom_call").then(unsubscribe => {
+      if (generation !== this._generation) unsubscribe();
+      else this._unsubscribe = unsubscribe;
+    }).catch(() => { /* Manual refresh still works if subscription is unavailable. */ });
+  }
+  async _load(history) {
+    if (!this.isConnected || !this._hass?.user?.is_admin || !this._config) return;
+    if (this._busy) { this._pending = this._pending === "history" || history ? "history" : "cached"; return; }
+    const generation = this._generation;
+    this._busy = true;
+    this._error = false;
+    this._render();
+    try {
+      const service_data = { limit: this._config.limit, load_history: history };
+      if (this._config.config_entry_id) service_data.config_entry_id = this._config.config_entry_id;
+      const result = await this._hass.callWS({ type: "call_service", domain: "ufanet_intercom", service: "get_call_feed", service_data, return_response: true });
+      if (generation === this._generation) this._data = result.response;
+    } catch {
+      if (generation === this._generation) this._error = true;
+    } finally {
+      if (generation === this._generation) {
+        this._busy = false;
+        const pending = this._pending;
+        this._pending = false;
+        this._render();
+        if (pending) this._load(pending === "history");
+      }
+    }
+  }
+  _render() {
+    if (!this._config || !this._hass) return;
+    const language = this._hass.language || "en";
+    const text = CALL_FEED_MESSAGES[language.startsWith("ru") ? "ru" : "en"];
+    const root = this.shadowRoot;
+    root.replaceChildren();
+    appendCallFeedElement(root, "style", `ha-card{overflow:hidden} main{padding:16px;display:grid;gap:12px} header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px} h2,p{margin:0} h2{font-size:1.15rem} ul{list-style:none;padding:0;margin:0} li{display:grid;gap:4px;padding:10px 0;border-top:1px solid var(--divider-color);overflow-wrap:anywhere} time,p{color:var(--secondary-text-color)} button{font:inherit;color:var(--primary-color);background:transparent;border:1px solid var(--divider-color);border-radius:8px;min-height:44px;padding:8px;cursor:pointer}`);
+    const main = appendCallFeedElement(appendCallFeedElement(root, "ha-card"), "main");
+    const header = appendCallFeedElement(main, "header");
+    appendCallFeedElement(header, "h2", this._config.title || text.title);
+    if (!this._hass.user?.is_admin) { appendCallFeedElement(main, "p", text.admin); return; }
+    const button = appendCallFeedElement(header, "button", this._busy ? text.busy : text.load);
+    button.type = "button"; button.disabled = this._busy;
+    button.addEventListener("click", () => this._load(true));
+    if (this._error) appendCallFeedElement(main, "p", text.error);
+    if (this._data?.partial) appendCallFeedElement(main, "p", text.partial);
+    const rows = this._data?.events || [];
+    if (!rows.length && !this._busy) appendCallFeedElement(main, "p", text.empty);
+    const list = appendCallFeedElement(main, "ul");
+    let formatter;
+    try { formatter = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short", timeZone: this._hass.config?.time_zone }); }
+    catch { formatter = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" }); }
+    for (const row of rows) {
+      const date = new Date(row.called_at);
+      if (!Number.isFinite(date.valueOf())) continue;
+      const item = appendCallFeedElement(list, "li");
+      appendCallFeedElement(item, "strong", row.intercom);
+      appendCallFeedElement(item, "time", formatter.format(date)).dateTime = row.called_at;
+    }
+  }
+}
+if (!customElements.get(CALL_FEED_TAG)) {
+  customElements.define(CALL_FEED_TAG, UfanetCallFeedCard);
+  (window.customCards ??= []).push({ type: CALL_FEED_TAG, name: "Ufanet unified call feed", description: "Recent calls from all intercoms" });
+}

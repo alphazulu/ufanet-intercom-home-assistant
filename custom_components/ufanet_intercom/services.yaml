@@ -623,3 +623,25 @@ get_billing:
           min: 1
           step: 1
           mode: box
+
+get_call_feed:
+  name: Get unified intercom call feed
+  description: Administrator-only recent call metadata, optionally loading bounded history. No media URLs or door controls.
+  fields:
+    config_entry_id:
+      name: Ufanet config entry (optional)
+      selector:
+        text:
+    load_history:
+      name: Load history
+      default: false
+      selector:
+        boolean:
+    limit:
+      name: Maximum events
+      default: 50
+      selector:
+        number:
+          min: 1
+          max: 100
+          mode: box

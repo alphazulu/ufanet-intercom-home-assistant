@@ -299,3 +299,14 @@ https://github.com/alphazulu/ufanet-intercom-home-assistant
 ### Native FCM diagnostics
 
 One diagnostic device per integration account exposes FCM health (polling, configuration error, healthy, fallback or error), transport state, reconnects, consecutive failures, total and SIP push counts, last push timestamps, current call-history polling interval and a fallback binary sensor. The latter is on only when FCM was requested but normal polling is used as fallback; intentionally selected polling is not an error. When FCM is not available, transport, counters and timestamps are unknown. Counters are process-local and reset after an integration reload. The account-level metrics sample in-memory state every 15 seconds without API requests, credentials or message contents. Healthy FCM still retains safety polling. Enable/use the diagnostic entities in dashboards and automations; no administrator token or REST diagnostics sensor is needed.
+
+### Unified intercom call feed
+
+Add a single Lovelace card to show recent calls from all loaded Ufanet accounts and their currently available intercoms, newest first:
+
+```yaml
+type: custom:ufanet-call-feed-card
+limit: 50
+```
+
+The card is included in the existing archive card resource. Optionally select one account with `config_entry_id`; omit it for all accounts. The default card uses the call coordinator's existing in-memory history and incoming call events; **Load history** explicitly requests up to four pages (25 records each) per selected account, cached for 60 seconds. No additional polling is scheduled. Times are displayed in the Home Assistant configured timezone. The read-only `ufanet_intercom.get_call_feed` service and card are administrator-only, return no media URLs, flat numbers, or provider camera identifiers and cannot open doors. History is bounded to 100 unique calls, and incomplete account refreshes preserve available data.

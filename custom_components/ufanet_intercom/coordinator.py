@@ -15,6 +15,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import KeyPassage, UfanetApi, UfanetApiError, UfanetAuthError
+from .call_feed import call_feed_row, merge_feed
 from .const import (
     CALL_SCAN_INTERVAL_SECONDS,
     DEFAULT_SCAN_INTERVAL_SECONDS,
@@ -304,6 +305,7 @@ class UfanetCallCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         self.scan_interval_seconds = int(scan_interval_seconds)
         self.media_refresh_seconds = int(media_refresh_seconds)
         self.new_calls: list[dict[str, Any]] = []
+        self.recent_call_feed: list[dict[str, Any]] = []
         self._initialized = False
         self._seen_uuids: set[str] = set()
         self._media_cache: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -344,6 +346,10 @@ class UfanetCallCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             if isinstance(event, dict) and event.get("uuid")
         ]
 
+        self.recent_call_feed = merge_feed(
+            self.recent_call_feed,
+            [row for event in valid_events if (row := call_feed_row(event)) is not None],
+        )
         current_uuids = {str(event["uuid"]) for event in valid_events}
         if not self._initialized:
             # Existing history is baseline state, not a new Home Assistant event.
