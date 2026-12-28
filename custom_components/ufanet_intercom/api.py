@@ -346,6 +346,20 @@ class UfanetApi:
                 allow_redirects=allow_redirects,
             )
 
+    async def async_get_contract_index(self) -> Any:
+        """Read the authorized account's detailed contract references."""
+        return await self._async_ufanet_json(
+            "GET", "/api/v0/contract_info/get_all_contract/", allow_redirects=False
+        )
+
+    async def async_get_contract_detail(self, contract_id: int | str, billing_id: int | str) -> Any:
+        """Read one contract using the provider's read-only details POST."""
+        return await self._async_ufanet_json(
+            "POST", "/api/v0/contract_info/get_contract_info/",
+            json_body={"contracts": [{"contract_id": contract_id, "billing_id": billing_id}]},
+            allow_redirects=False,
+        )
+
     async def async_get_billing_contracts(self) -> Any:
         """Read the contracts and balances available to this Ufanet login."""
         return await self._async_ufanet_json("GET", "/api/v0/contract/")

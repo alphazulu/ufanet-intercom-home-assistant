@@ -16,9 +16,12 @@ from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, Supp
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.storage import Store
 
-from .account_services import ACCOUNT_PAGE_SCHEMA, optional_account_date, resolve_account
+from .account_services import optional_account_date, resolve_account
 from .api import UfanetApi, UfanetApiError, UfanetConnectionError, UfanetResponseError
 from .const import DOMAIN
+from .balance_cache import BILLING_SCHEMA, balance_snapshot
+from .contract_details import async_setup_contract_details_service
+from .billing_history import async_setup_billing_history_service
 
 SERVICE_GET_BILLING = "get_billing"
 _PAYMENT_PORTAL = "https://my.ufanet.ru/login"
@@ -182,16 +185,18 @@ async def async_remove_billing_state(hass: HomeAssistant, entry_id: str) -> None
     _sync_unpaid_reminder(hass, entry_id, False)
 
 
-async def _async_contracts(api: UfanetApi) -> list[dict[str, Any]] | None:
+async def _async_contracts(api: UfanetApi, force=False) -> dict[str, Any] | None:
     try:
-        return _contracts(await api.async_get_billing_contracts())
+        return await balance_snapshot(api, force)
     except UfanetApiError:
         return None
 
 
 async def _async_invoices(
-    api: UfanetApi, page: int
+    api: UfanetApi, page: int, include: bool
 ) -> tuple[list[dict[str, Any]] | None, bool]:
+    if not include:
+        return None, False
     try:
         return _invoice_page(await api.async_get_billing_invoices(page))
     except UfanetApiError:
@@ -203,13 +208,14 @@ def async_setup_billing_service(hass: HomeAssistant) -> None:
     async def async_get_billing(call: ServiceCall) -> ServiceResponse:
         entry_id, api = resolve_account(hass, call)
         page = call.data["page"]
-        contracts, (invoices, has_more), state = await asyncio.gather(
-            _async_contracts(api), _async_invoices(api, page),
+        snapshot, (invoices, has_more), state = await asyncio.gather(
+            _async_contracts(api, call.data["force"]),
+            _async_invoices(api, page, call.data["include_invoices"]),
             _billing_store(hass, entry_id).async_load(),
         )
         last_success = (state or {}).get("last_success")
         return {
-            "contracts": contracts,
+            "contracts": snapshot["contracts"] if snapshot else None,
             "invoices": invoices,
             "page": page,
             "has_more": has_more,
@@ -225,6 +231,9 @@ def async_setup_billing_service(hass: HomeAssistant) -> None:
         DOMAIN,
         SERVICE_GET_BILLING,
         async_get_billing,
-        schema=ACCOUNT_PAGE_SCHEMA,
+        schema=BILLING_SCHEMA,
         supports_response=SupportsResponse.ONLY,
     )
+
+    async_setup_contract_details_service(hass)
+    async_setup_billing_history_service(hass)

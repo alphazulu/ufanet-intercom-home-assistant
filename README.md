@@ -82,12 +82,18 @@ promoted to Confirmed from decompiled-client evidence or green CI alone.
 
 ## Installation
 
-### HACS (recommended)
+### Home Assistant Marketplace (recommended, 2026.11+)
 
-1. Open HACS, search for **Ufanet Intercom**, and download the integration. No custom repository is required.
-2. Restart Home Assistant.
-3. Go to **Settings → Devices & services → Add integration**.
-4. Select **Ufanet Intercom** and enter the same contract/login and password used by the official application.
+1. Open **Settings → Marketplace** and search for **Ufanet Intercom**.
+2. Open the integration, choose **Install**, confirm the version, and restart Home Assistant if requested.
+3. If setup does not open automatically, go to **Settings → Devices & services → Add integration**.
+4. Select **Ufanet Intercom** and enter the contract/login and password used by the official application.
+
+No separate HACS installation or custom repository is needed. Starting with Home Assistant 2026.11, Marketplace replaces HACS and migrates existing installations automatically. Updates are available under **Settings → Updates**. See the [official Marketplace documentation](https://www.home-assistant.io/integrations/marketplace/).
+
+### HACS (Home Assistant 2026.8–2026.10)
+
+On these older supported Home Assistant versions, search for **Ufanet Intercom** in HACS, download the integration, restart Home Assistant, and add it in **Settings → Devices & services**.
 
 ### Manually
 
@@ -245,6 +251,34 @@ The background check reads invoices on first start and every 24 hours. An awaiti
 The monitor retries a temporary failure once after 30 minutes and keeps the existing reminder until a check succeeds. The billing card displays the time of the last successful automatic check.
 
 Billing information is available to Home Assistant administrators. The card loads it when you select **Load**, **Refresh** or change pages. It links to the official Ufanet account and offers an existing T-Bank checkout link for an invoice awaiting payment. Payment details and confirmation stay on the payment site. [Ufanet payment options](https://help.ufanet.ru/balance/pay2)
+
+
+### Contract service details
+
+Use the administrator-only service `ufanet_intercom.get_contract_details` to read the available contracts, service status, tariffs, costs, and paid-period end times. The independent card can show all contracts or automatically select the contracts whose provider address matches an explicit address:
+
+```yaml
+type: custom:ufanet-contract-details-card
+# Optional: select the full provider address without hard-coding account numbers.
+# address: "Example City, Example Street, 1"
+# config_entry_id: "<HA configuration entry ID>"
+```
+
+Select **Load** or **Refresh**. The all-contract view includes the balance-only entries even when service details are unavailable. Address matching normalizes letter case, spaces and comma spacing; it does not guess equivalent addresses. Payment candidates appear first. Existing invoice and notification cards are unchanged.
+
+The read-only service returns a 3-minute cached complete response, or explicit unavailable rows for partial results. The `alerts` list estimates a shortage only for positive-cost services near the end of their paid period (within 3 days); a provider recommendation, when positive, also qualifies. A recently disabled service with a positive provider recommendation can qualify. `signature` is an opaque stable hash of contract, service, local due date and alert state for deduplication. Use an HA automation on a daily time trigger: call the service with `response_variable`, require `complete: true`, compare `signature` to the last saved value, and send a notification only when the non-empty signature differs. Clear the saved signature when a complete check returns no alerts. Partial responses never produce or clear payment warnings. No payments, renewals, or service changes are performed.
+
+The service calls the provider's authorized contract index and then reads the detail endpoint (a read-only POST) for each discovered reference. It returns only display fields to administrators; raw provider identifiers, phone numbers, tokens and unrelated financial records are not exposed. The computed shortage is an estimate, not an invoice or payment request; verify actual amounts in the official account.
+
+### Balance history and refresh cadence
+
+Administrators can use `ufanet_intercom.get_billing_history` (1–12 calendar months, default 12) or add the card below. It shows charges, payments, refunds and operation details, with optional account selection. Missing months remain unavailable, and the current month is incomplete. Only sanitized values are returned; no receipts, payment comments or credentials are exposed. The web history endpoint uses the same configured Ufanet username/password against the fixed first-party `my.ufanet.ru` origin, independently of the intercom token.
+
+```yaml
+type: custom:ufanet-billing-history-card
+```
+
+Contract details and history default to a 24-hour in-memory cache and a shared on-demand balance check (30 minutes). In the integration options, configure the balance-check interval (5–1440 minutes) and full cache lifetime (1–72 hours) per account. The effective balance-check interval cannot exceed the full cache lifetime. Changes in the contract list or monetary balances invalidate the cache. Refresh forces a new fetch. The existing billing service accepts optional `include_invoices: false` for balance-only requests. Payment actions are not automated.
 
 ## Ufanet notifications
 

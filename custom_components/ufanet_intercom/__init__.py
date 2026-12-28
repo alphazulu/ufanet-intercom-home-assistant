@@ -59,6 +59,7 @@ from .key_inventory import UfanetApi
 from .key_management import async_setup_key_services
 from .live_camera import async_setup_live_camera_service
 from .options import effective_options
+from .balance_cache import configure_billing_cache
 from .private_services import async_setup_private_camera_services
 from .services import async_setup_services
 
@@ -267,6 +268,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         raise ConfigEntryNotReady(str(err)) from err
 
     options = effective_options(entry)
+    configure_billing_cache(api, options)
     call_update_mode = str(options[CONF_CALL_UPDATE_MODE])
     call_scan_interval = int(options[CONF_CALL_SCAN_INTERVAL])
     fcm_cleanup_pending = False

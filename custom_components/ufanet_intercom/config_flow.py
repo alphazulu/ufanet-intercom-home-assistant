@@ -15,6 +15,14 @@ from .api import UfanetApi, UfanetAuthError, UfanetConnectionError, UfanetRespon
 from .const import (
     CALL_UPDATE_MODE_FCM,
     CALL_UPDATE_MODE_POLLING,
+    CONF_BILLING_PROBE_MINUTES,
+    CONF_BILLING_CACHE_HOURS,
+    DEFAULT_BILLING_PROBE_MINUTES,
+    DEFAULT_BILLING_CACHE_HOURS,
+    MIN_BILLING_PROBE_MINUTES,
+    MAX_BILLING_PROBE_MINUTES,
+    MIN_BILLING_CACHE_HOURS,
+    MAX_BILLING_CACHE_HOURS,
     CONF_ARCHIVE_DEFAULT_DURATION,
     CONF_ARCHIVE_DEFAULT_STEP,
     CONF_CALL_LEAD_SECONDS,
@@ -191,6 +199,12 @@ OPTIONS_SCHEMA = vol.Schema(
         ),
         vol.Required(CONF_EXPORT_AUTO_CLEANUP): bool,
         vol.Optional(CONF_EXPORT_DIRECT_MP4, default=False): bool,
+        vol.Optional(CONF_BILLING_PROBE_MINUTES, default=DEFAULT_BILLING_PROBE_MINUTES): vol.All(
+            vol.Coerce(int), vol.Range(min=MIN_BILLING_PROBE_MINUTES, max=MAX_BILLING_PROBE_MINUTES)
+        ),
+        vol.Optional(CONF_BILLING_CACHE_HOURS, default=DEFAULT_BILLING_CACHE_HOURS): vol.All(
+            vol.Coerce(int), vol.Range(min=MIN_BILLING_CACHE_HOURS, max=MAX_BILLING_CACHE_HOURS)
+        ),
     }
 )
 
